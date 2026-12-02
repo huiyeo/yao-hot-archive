@@ -1,0 +1,1317 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>yao-hot · 方案 D（多栏专栏看板）动效架构验证</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    /*
+     * PROTOTYPE: yao-hot Layout D (Bento Morning Briefing) + 5 Motion Principles
+     * Pure CSS + minimal vanilla JS (100% compatible with Go SSR HTML templates).
+     * Zero animation frameworks, zero build chain, GPU-composited properties only.
+     */
+
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; min-height: 100%; }
+
+    .font-sans-ui {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Inter", system-ui, sans-serif;
+    }
+    .font-mono-num {
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Scoped Palette & Motion Tokens on #app-root (never touching :root) */
+    #app-root {
+      --speed-mul: 1; /* 1 = real speed, 4 = 0.25x slow-mo, 0 = instant */
+      /* Principle 1: Inverse overshoot by component size */
+      --ease-spring-sm: cubic-bezier(0.22, 1.32, 0.36, 1); /* Small menus/tooltips: ~3.5% overshoot */
+      --ease-spring-md: cubic-bezier(0.22, 1.18, 0.36, 1); /* Medium panels/toolbars: ~2.0% overshoot */
+      --ease-spring-lg: cubic-bezier(0.22, 1.09, 0.36, 1); /* Large modal: ~1.2% subtle overshoot */
+      /* Principle 3 & 4: Fast out, zero bounce for opacity, exits, and background recession */
+      --ease-out-fast: cubic-bezier(0.16, 1, 0.3, 1);
+      --ease-recede: cubic-bezier(0.22, 1, 0.36, 1);
+
+      min-height: 100vh;
+      padding-bottom: 86px;
+      color: var(--p-ink);
+      background: var(--p-bg);
+      transition: background-color 160ms ease, color 160ms ease;
+    }
+
+    #app-root.mode-light {
+      --p-bg: #f1f3f6;
+      --p-surface: #ffffff;
+      --p-subtle: #f5f6f8;
+      --p-hover: #ebedf2;
+      --p-ink: #13161b;
+      --p-secondary: #48505e;
+      --p-muted: #727b8a;
+      --p-border: #e2e5ec;
+      --p-border-strong: #c8cedb;
+      --p-accent: #2563eb;
+      --p-accent-soft: #eff6ff;
+      --p-hot: #ea580c;
+      --p-hot-soft: #fff7ed;
+      --p-green: #15803d;
+      --p-green-soft: #f0fdf4;
+      --p-purple: #6d28d9;
+      --p-purple-soft: #f5f3ff;
+      --p-amber: #b45309;
+      --p-amber-soft: #fffbeb;
+      --p-dock-bg: #111318;
+      --p-dock-ink: #f8fafc;
+      --p-dock-muted: #94a3b8;
+      --p-dock-border: #282d38;
+      --p-shadow-lg: 0 24px 60px -12px rgba(15, 23, 42, 0.24), 0 4px 16px -4px rgba(15, 23, 42, 0.1);
+      --p-shadow-sm: 0 12px 28px -8px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.06);
+    }
+
+    #app-root.mode-dark {
+      --p-bg: #0b0d11;
+      --p-surface: #151820;
+      --p-subtle: #1c202a;
+      --p-hover: #232836;
+      --p-ink: #f2f4f8;
+      --p-secondary: #b6becb;
+      --p-muted: #828b9c;
+      --p-border: #242936;
+      --p-border-strong: #373f52;
+      --p-accent: #60a5fa;
+      --p-accent-soft: rgba(59, 130, 246, 0.16);
+      --p-hot: #fb923c;
+      --p-hot-soft: rgba(249, 115, 22, 0.16);
+      --p-green: #4ade80;
+      --p-green-soft: rgba(34, 197, 94, 0.15);
+      --p-purple: #c084fc;
+      --p-purple-soft: rgba(168, 85, 247, 0.16);
+      --p-amber: #fbbf24;
+      --p-amber-soft: rgba(245, 158, 11, 0.16);
+      --p-dock-bg: #f4f6fa;
+      --p-dock-ink: #101318;
+      --p-dock-muted: #525b6b;
+      --p-dock-border: #d5dae4;
+      --p-shadow-lg: 0 28px 70px -10px rgba(0, 0, 0, 0.65);
+      --p-shadow-sm: 0 14px 32px -8px rgba(0, 0, 0, 0.55);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      #app-root { --speed-mul: 0; }
+    }
+
+    .bg-surface { background-color: var(--p-surface); }
+    .bg-subtle { background-color: var(--p-subtle); }
+    .text-ink { color: var(--p-ink); }
+    .text-secondary { color: var(--p-secondary); }
+    .text-muted { color: var(--p-muted); }
+    .border-line { border-color: var(--p-border); }
+    .border-strong { border-color: var(--p-border-strong); }
+    .hover-row { transition: background-color calc(120ms * var(--speed-mul)) ease; }
+    .hover-row:hover { background-color: var(--p-hover); }
+
+    /* =========================================================================
+     * PRINCIPLE 4: Background Recede (NO bounce on background!)
+     * ========================================================================= */
+    #bento-stage {
+      transform-origin: center top;
+      will-change: transform, filter;
+      transition:
+        transform calc(240ms * var(--speed-mul)) var(--ease-recede),
+        filter calc(220ms * var(--speed-mul)) var(--ease-recede),
+        opacity calc(200ms * var(--speed-mul)) ease;
+    }
+    #app-root.modal-open #bento-stage {
+      transform: scale(0.976);
+      filter: blur(2.5px);
+      opacity: 0.86;
+      pointer-events: none;
+    }
+
+    /* =========================================================================
+     * PRINCIPLE 1 + 2 + 3 + 5: Focus Modal (Large component => subtle ~1.2% bounce)
+     * - Opacity completes in 100ms BEFORE transform finishes at 240ms
+     * - Transform-origin dynamically follows clicked card direction!
+     * - Modal interior content staggers in AFTER shell expands
+     * ========================================================================= */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 40;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      background: rgba(10, 14, 22, 0.42);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity calc(160ms * var(--speed-mul)) var(--ease-out-fast);
+    }
+    .modal-backdrop.is-open {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .modal-shell {
+      width: 100%;
+      max-width: 680px;
+      max-height: 82vh;
+      border-radius: 18px;
+      border: 1px solid var(--p-border);
+      background: var(--p-surface);
+      box-shadow: var(--p-shadow-lg);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      transform-origin: var(--modal-ox, 50%) var(--modal-oy, 50%);
+      /* Closed state: slightly compressed toward trigger direction */
+      opacity: 0;
+      transform: scale(0.93) translateY(8px);
+      /* Exit is crisp & zero-bounce */
+      transition:
+        opacity calc(110ms * var(--speed-mul)) ease-out,
+        transform calc(150ms * var(--speed-mul)) var(--ease-out-fast);
+    }
+    .modal-backdrop.is-open .modal-shell {
+      opacity: 1;
+      transform: scale(1) translateY(0);
+      /* Enter: opacity finishes at 95ms, transform springs smoothly to 240ms */
+      transition:
+        opacity calc(95ms * var(--speed-mul)) ease-out,
+        transform calc(240ms * var(--speed-mul)) var(--ease-spring-lg);
+    }
+
+    /* Principle 5: Staggered inner content growth */
+    .stagger-item {
+      opacity: 0;
+      transform: translateY(6px);
+      transition:
+        opacity calc(120ms * var(--speed-mul)) ease-out,
+        transform calc(200ms * var(--speed-mul)) var(--ease-out-fast);
+    }
+    .modal-backdrop.is-open .stagger-item {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    .modal-backdrop.is-open .stagger-1 { transition-delay: calc(40ms * var(--speed-mul)); }
+    .modal-backdrop.is-open .stagger-2 { transition-delay: calc(75ms * var(--speed-mul)); }
+    .modal-backdrop.is-open .stagger-3 { transition-delay: calc(110ms * var(--speed-mul)); }
+    .modal-backdrop.is-open .stagger-4 { transition-delay: calc(145ms * var(--speed-mul)); }
+
+    /* =========================================================================
+     * PRINCIPLE 1 + 2 + 3 + 5: Dropdown Menu (Small component => ~3.5% bounce)
+     * Origin pinned to trigger top-right, squashed along expansion axis first!
+     * ========================================================================= */
+    .popover-menu {
+      position: absolute;
+      top: calc(100% + 8px);
+      right: 0;
+      z-index: 35;
+      width: 256px;
+      border-radius: 14px;
+      border: 1px solid var(--p-border);
+      background: var(--p-surface);
+      box-shadow: var(--p-shadow-sm);
+      transform-origin: top right;
+      opacity: 0;
+      transform: scaleY(0.84) scaleX(0.94) translateY(-4px);
+      pointer-events: none;
+      transition:
+        opacity calc(90ms * var(--speed-mul)) ease-out,
+        transform calc(130ms * var(--speed-mul)) var(--ease-out-fast);
+    }
+    .popover-menu.is-open {
+      opacity: 1;
+      transform: scaleY(1) scaleX(1) translateY(0);
+      pointer-events: auto;
+      transition:
+        opacity calc(85ms * var(--speed-mul)) ease-out,
+        transform calc(210ms * var(--speed-mul)) var(--ease-spring-sm);
+    }
+    .popover-menu .menu-row {
+      opacity: 0;
+      transform: translateY(-3px);
+      transition:
+        opacity calc(100ms * var(--speed-mul)) ease-out,
+        transform calc(160ms * var(--speed-mul)) var(--ease-out-fast);
+    }
+    .popover-menu.is-open .menu-row {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    .popover-menu.is-open .menu-row:nth-child(1) { transition-delay: calc(35ms * var(--speed-mul)); }
+    .popover-menu.is-open .menu-row:nth-child(2) { transition-delay: calc(55ms * var(--speed-mul)); }
+    .popover-menu.is-open .menu-row:nth-child(3) { transition-delay: calc(75ms * var(--speed-mul)); }
+    .popover-menu.is-open .menu-row:nth-child(4) { transition-delay: calc(95ms * var(--speed-mul)); }
+
+    /* =========================================================================
+     * PRINCIPLE 2 + 5: Expandable Search Toolbar (Container grows -> content follows)
+     * ========================================================================= */
+    .search-shell {
+      display: flex;
+      align-items: center;
+      overflow: hidden;
+      border-radius: 12px;
+      border: 1px solid transparent;
+      background: var(--p-subtle);
+      width: 34px;
+      height: 34px;
+      transform-origin: right center;
+      transition:
+        width calc(220ms * var(--speed-mul)) var(--ease-spring-md),
+        border-color calc(120ms * var(--speed-mul)) ease,
+        background-color calc(120ms * var(--speed-mul)) ease;
+    }
+    .search-shell.is-open {
+      width: 248px;
+      border-color: var(--p-accent);
+      background: var(--p-surface);
+    }
+    .search-inner {
+      opacity: 0;
+      transform: translateX(8px);
+      pointer-events: none;
+      transition:
+        opacity calc(100ms * var(--speed-mul)) ease-out,
+        transform calc(160ms * var(--speed-mul)) var(--ease-out-fast);
+    }
+    .search-shell.is-open .search-inner {
+      opacity: 1;
+      transform: translateX(0);
+      pointer-events: auto;
+      transition-delay: calc(65ms * var(--speed-mul));
+    }
+
+    /* =========================================================================
+     * PRINCIPLE 2 + 4: Smooth Accordion (Neighbors yield smoothly, zero bounce;
+     *                  inner panel grows from trigger top edge)
+     * ========================================================================= */
+    .accordion-wrap {
+      display: grid;
+      grid-template-rows: 0fr;
+      transition: grid-template-rows calc(210ms * var(--speed-mul)) var(--ease-recede);
+    }
+    .accordion-wrap.is-open {
+      grid-template-rows: 1fr;
+    }
+    .accordion-inner {
+      overflow: hidden;
+    }
+    .accordion-body {
+      transform-origin: top center;
+      opacity: 0;
+      transform: scaleY(0.88) translateY(-4px);
+      transition:
+        opacity calc(95ms * var(--speed-mul)) ease-out,
+        transform calc(200ms * var(--speed-mul)) var(--ease-spring-sm);
+    }
+    .accordion-wrap.is-open .accordion-body {
+      opacity: 1;
+      transform: scaleY(1) translateY(0);
+      transition-delay: calc(35ms * var(--speed-mul));
+    }
+
+    /* =========================================================================
+     * PRINCIPLE 1 + 2 + 3: Directional Tooltip (Squashed toward trigger edge)
+     * ========================================================================= */
+    .has-tip { position: relative; }
+    .tip-bubble {
+      position: absolute;
+      bottom: calc(100% + 7px);
+      left: 50%;
+      z-index: 30;
+      width: max-content;
+      max-width: 230px;
+      padding: 6px 10px;
+      border-radius: 9px;
+      font-size: 11px;
+      line-height: 1.45;
+      background: var(--p-dock-bg);
+      color: var(--p-dock-ink);
+      box-shadow: var(--p-shadow-sm);
+      pointer-events: none;
+      transform-origin: bottom center;
+      opacity: 0;
+      transform: translateX(-50%) scaleY(0.82) scaleX(0.94) translateY(3px);
+      transition:
+        opacity calc(80ms * var(--speed-mul)) ease-out,
+        transform calc(110ms * var(--speed-mul)) var(--ease-out-fast);
+    }
+    .has-tip:hover .tip-bubble,
+    .has-tip:focus-within .tip-bubble {
+      opacity: 1;
+      transform: translateX(-50%) scaleY(1) scaleX(1) translateY(0);
+      transition:
+        opacity calc(85ms * var(--speed-mul)) ease-out,
+        transform calc(190ms * var(--speed-mul)) var(--ease-spring-sm);
+    }
+
+    /* =========================================================================
+     * PRINCIPLE 4: Sliding Segmented Tab Pill (Correlated neighbor transition)
+     * ========================================================================= */
+    .tab-track {
+      position: relative;
+      display: inline-flex;
+      padding: 3px;
+      border-radius: 12px;
+      background: var(--p-subtle);
+    }
+    .tab-indicator {
+      position: absolute;
+      top: 3px;
+      bottom: 3px;
+      left: 0;
+      border-radius: 9px;
+      background: var(--p-surface);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+      border: 1px solid var(--p-border);
+      transition:
+        transform calc(210ms * var(--speed-mul)) var(--ease-spring-md),
+        width calc(210ms * var(--speed-mul)) var(--ease-spring-md);
+      pointer-events: none;
+    }
+
+    /* =========================================================================
+     * PRINCIPLE 5: Translation Paragraph Staggered Reveal
+     * ========================================================================= */
+    @keyframes paraGrow {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .tr-para {
+      opacity: 0;
+      animation: paraGrow calc(180ms * var(--speed-mul)) var(--ease-out-fast) forwards;
+    }
+  </style>
+</head>
+<body class="font-sans-ui antialiased m-0 p-0">
+  <div id="app-root" class="mode-light">
+    <!-- Main Bento Stage (recedes & blurs cleanly WITHOUT bouncing when modal opens) -->
+    <div id="bento-stage" class="max-w-7xl mx-auto px-4 sm:px-6 pt-4 pb-8 space-y-4">
+      <!-- Top Interactive Header -->
+      <header class="rounded-2xl border border-line bg-surface px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 relative z-20">
+        <!-- Brand -->
+        <div onclick="switchView('home')" class="flex items-center gap-2.5 cursor-pointer">
+          <div class="w-7 h-7 rounded-xl flex items-center justify-center font-bold text-xs text-white"
+               style="background: linear-gradient(135deg, #2563eb, #7c3aed);">YH</div>
+          <div>
+            <div class="text-sm font-bold text-ink leading-none">yao-hot</div>
+            <div class="text-[11px] text-muted mt-0.5">方案 D · 多栏专栏看板（动效版）</div>
+          </div>
+        </div>
+
+        <!-- Principle 4: Sliding Tab Indicator -->
+        <nav class="tab-track" id="main-tab-track">
+          <div class="tab-indicator" id="main-tab-indicator"></div>
+          <button data-tab="home" onclick="switchView('home')" class="relative z-10 px-3 py-1.5 text-xs font-medium cursor-pointer rounded-lg transition-colors">全景看板</button>
+          <button data-tab="digest" onclick="switchView('digest')" class="relative z-10 px-3 py-1.5 text-xs font-medium cursor-pointer rounded-lg transition-colors">08:00 日报</button>
+          <button data-tab="all" onclick="switchView('all')" class="relative z-10 px-3 py-1.5 text-xs font-medium cursor-pointer rounded-lg transition-colors">全部资料</button>
+        </nav>
+
+        <!-- Right Toolbar: Principle 5 Expandable Search + Principle 1/2 Dropdown Menu -->
+        <div class="flex items-center gap-2">
+          <!-- Principle 2 + 5: Container expands from right trigger, input & clear grow after -->
+          <div id="search-shell" class="search-shell">
+            <button onclick="toggleSearch()" title="展开/收起站内检索（体验原则 5：容器先展开，内容后跟上）"
+                    class="w-[34px] h-[34px] shrink-0 flex items-center justify-center text-secondary hover:text-ink cursor-pointer">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <circle cx="11" cy="11" r="7"/><path stroke-linecap="round" d="M20 20l-3.5-3.5"/>
+              </svg>
+            </button>
+            <div class="search-inner flex items-center gap-1 pr-2 flex-1 min-w-0">
+              <input id="toolbar-search-input" type="text" placeholder="FTS5 检索标题/摘要…"
+                     oninput="onSearchInput(this.value)"
+                     class="w-full bg-transparent border-0 outline-none text-xs text-ink placeholder:text-[var(--p-muted)]" />
+              <button onclick="clearOrCloseSearch()" class="text-[11px] text-muted hover:text-ink px-1 cursor-pointer">✕</button>
+            </div>
+          </div>
+
+          <!-- Principle 1 + 2 + 5: RSS / Actions Popover Menu -->
+          <div class="relative" id="rss-menu-anchor">
+            <button onclick="toggleRssMenu(event)"
+                    class="h-[34px] px-3 rounded-xl border border-line bg-subtle hover-row text-xs font-medium text-ink flex items-center gap-1.5 cursor-pointer">
+              <span>订阅与状态</span>
+              <svg id="rss-chevron" class="w-3.5 h-3.5 text-muted transition-transform duration-200" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
+              </svg>
+            </button>
+
+            <div id="rss-popover" class="popover-menu p-2 space-y-1">
+              <div class="menu-row px-2.5 py-1.5 rounded-lg bg-subtle text-[11px] text-muted flex items-center justify-between">
+                <span>当前视角：<strong id="menu-role-label" class="text-ink">站主</strong></span>
+                <span class="font-mono-num" id="menu-budget-label">$11.42/$20</span>
+              </div>
+              <button onclick="showToast('已复制公开日报 RSS 地址')" class="menu-row w-full text-left px-2.5 py-2 rounded-lg hover-row text-xs text-ink flex items-center justify-between cursor-pointer">
+                <span>📡 公开日报 RSS</span>
+                <span class="text-[11px] text-muted">60s 缓存</span>
+              </button>
+              <button id="menu-private-rss" onclick="showToast('已复制站主私密完整 RSS（含随机密钥）')" class="menu-row w-full text-left px-2.5 py-2 rounded-lg hover-row text-xs text-ink flex items-center justify-between cursor-pointer">
+                <span>🔑 站主完整私密 RSS</span>
+                <span class="text-[11px]" style="color: var(--p-purple);">私密令牌</span>
+              </button>
+              <button onclick="toggleBudgetTripped(); toggleRssMenu(event, false);" class="menu-row w-full text-left px-2.5 py-2 rounded-lg hover-row text-xs flex items-center justify-between cursor-pointer" style="color: var(--p-amber);">
+                <span id="menu-breaker-text">⚡ 模拟触发预算熔断</span>
+                <span class="text-[11px] opacity-75">测试拦截</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <!-- Motion Guide Strip (compact, dismissible/interactive cue for testing all 5 principles) -->
+      <div class="rounded-2xl border border-dashed border-strong bg-surface/80 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-secondary">
+          <span class="font-semibold text-ink">🎯 5 条动效可点测点：</span>
+          <span>① 点右上「订阅与状态」测<strong class="text-ink">小组件微回弹+触发器方向</strong></span>
+          <span>② 点放大镜测<strong class="text-ink">容器先撑开内容后跟上</strong></span>
+          <span>③ 悬停评分/热度徽章测<strong class="text-ink">方向性 Tooltip</strong></span>
+          <span>④ 点卡片「展开进展」测<strong class="text-ink">手风琴让位</strong></span>
+          <span>⑤ 点任意文章测<strong class="text-ink">背景后退模糊（无回弹）+ 弹窗微回弹</strong></span>
+        </div>
+      </div>
+
+      <!-- Dynamic Bento Canvas -->
+      <main id="bento-main" class="space-y-4"></main>
+    </div>
+
+    <!-- Principle 1 + 2 + 3 + 4 + 5: Centered Focus Modal -->
+    <div id="focus-modal-backdrop" class="modal-backdrop" onclick="closeModal()">
+      <div id="focus-modal-shell" class="modal-shell" onclick="event.stopPropagation()">
+        <div class="px-5 py-3 border-b border-line bg-subtle flex items-center justify-between gap-2 shrink-0">
+          <div class="tab-track" id="modal-tab-track">
+            <div class="tab-indicator" id="modal-tab-indicator"></div>
+            <button data-mtab="article" onclick="switchModalTab('article')" class="relative z-10 px-3 py-1 text-xs font-medium cursor-pointer rounded-lg">资料精读与翻译</button>
+            <button data-mtab="event" id="modal-event-tab-btn" onclick="switchModalTab('event')" class="relative z-10 px-3 py-1 text-xs font-medium cursor-pointer rounded-lg">事件时间线</button>
+          </div>
+          <button onclick="closeModal()" class="px-2.5 py-1 rounded-lg bg-surface border border-line text-xs text-ink hover-row cursor-pointer">关闭 Esc</button>
+        </div>
+        <div id="focus-modal-body" class="p-5 overflow-y-auto space-y-4"></div>
+      </div>
+    </div>
+
+    <!-- Subtle Floating Toast (Small spring feedback) -->
+    <div id="toast-box" class="fixed top-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full text-xs font-medium shadow-xl pointer-events-none opacity-0 transition-all duration-200"
+         style="background: var(--p-dock-bg); color: var(--p-dock-ink); transform: translate(-50%, -10px) scale(0.94);"></div>
+
+    <!-- Floating Motion & Scenario Inspector Dock -->
+    <div class="fixed bottom-3.5 left-1/2 -translate-x-1/2 z-50 max-w-[96vw] flex items-center gap-1.5 sm:gap-2 px-3 py-1.5 rounded-full shadow-2xl border backdrop-blur-md"
+         style="background: var(--p-dock-bg); color: var(--p-dock-ink); border-color: var(--p-dock-border);">
+      <span class="hidden md:inline text-[11px] font-mono-num opacity-60 px-1">MOTION LAB</span>
+      <!-- Speed Multiplier Pills -->
+      <div class="flex items-center gap-1">
+        <button id="spd-1" onclick="setSpeed(1)" class="px-2.5 py-1 rounded-full text-xs font-mono-num cursor-pointer transition">1x 实速</button>
+        <button id="spd-4" onclick="setSpeed(4)" class="px-2.5 py-1 rounded-full text-xs font-mono-num cursor-pointer transition" title="放慢 4 倍拆帧观察：透明度先完成、回弹幅度、容器与内容错开">0.25x 慢放</button>
+        <button id="spd-0" onclick="setSpeed(0)" class="px-2.5 py-1 rounded-full text-xs font-mono-num cursor-pointer transition">无动效</button>
+      </div>
+
+      <div class="h-4 w-px opacity-25" style="background: var(--p-dock-ink);"></div>
+
+      <!-- Role Toggle -->
+      <button id="dock-role" onclick="toggleRole()" class="h-7 px-2.5 rounded-full text-xs font-medium flex items-center gap-1 cursor-pointer hover:opacity-85"
+              style="background: rgba(128,128,128,0.18);"></button>
+
+      <!-- Theme Toggle -->
+      <button id="dock-theme" onclick="toggleTheme()" class="h-7 w-7 rounded-full flex items-center justify-center text-xs cursor-pointer hover:opacity-85"
+              style="background: rgba(128,128,128,0.18);"></button>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // DOMAIN DATA (yao-hot)
+    // =========================================================================
+    const DOMAINS = [
+      { id: 'ai', name: 'AI', visibility: '公开', mode: '逐条评分', thresholds: '60/65/76', color: '#2563eb' },
+      { id: 'finance', name: '财经', visibility: '私密', mode: '逐条评分', thresholds: '60/65/76', color: '#7c3aed' },
+      { id: 'world', name: '国际新闻', visibility: '公开', mode: '热度驱动', thresholds: '48h≥3源', color: '#d97706' },
+      { id: 'china', name: '中国新闻', visibility: '私密', mode: '热度驱动', thresholds: '48h≥3源', color: '#dc2626' },
+    ];
+
+    const EVENTS = [
+      {
+        id: 'E1',
+        title: '美国商务部收紧新一代 AI 算力芯片出口细则，新增云端算力租赁报告义务',
+        heatScore: 6.8, sourceCount: 8, trend: '上升',
+        selections: [
+          { domainId: 'finance', score: 91 },
+          { domainId: 'ai', score: 85 },
+          { domainId: 'world', score: 82 },
+        ],
+        representativeId: 'M1',
+        timeline: [
+          { relation: '新进展', time: '07:40', source: '美国商务部 BIS 公告', tier: '一级·官方一手', title: '正式公布出口管制修订全文：云厂商须在 30 天内上报跨国大额训练集群租户' },
+          { relation: '同一次发生', time: '06:15', source: 'Financial Times', tier: '三级·媒体与个人', title: 'US tightens cloud AI compute reporting rules targeting cross-border training runs' },
+          { relation: '首发背景', time: '昨日 21:10', source: 'Reuters World', tier: '三级·媒体与个人', title: 'Washington prepares updated AI chip export threshold before year-end' },
+        ],
+      },
+      {
+        id: 'E4',
+        title: '国务院印发设备更新与数据要素市场化三年行动方案，明确工业大模型专项补贴',
+        heatScore: 5.9, sourceCount: 7, trend: '上升',
+        digestPreviousIssue: true, hasNewProgress: true,
+        selections: [
+          { domainId: 'china', score: 86 },
+          { domainId: 'ai', score: 78 },
+        ],
+        representativeId: 'M4',
+        timeline: [
+          { relation: '新进展', time: '07:15', source: '中国政府网政策发布', tier: '一级·官方一手', title: '工信部与发改委联合发布配套实施细则：首批 12 个工业垂类数据集试点开放' },
+          { relation: '同一次发生', time: '05:30', source: '联合早报中国', tier: '三级·媒体与个人', title: '海外视角：北京加码工业人工智能补贴，外资企业关注数据跨境合规门槛' },
+        ],
+      },
+      {
+        id: 'E3',
+        title: '欧盟通过数字基础设施韧性法案，强制海底光缆与主权云建立双链路冗余',
+        heatScore: 5.1, sourceCount: 6, trend: '上升',
+        selections: [{ domainId: 'world', score: 79 }],
+        representativeId: 'M3',
+        timeline: [
+          { relation: '新进展', time: '04:20', source: 'BBC World News', tier: '三级·媒体与个人', title: 'EU adopts Digital Infrastructure Resilience Act after undersea cable scares' },
+          { relation: '同一次发生', time: '01:05', source: 'The Guardian World', tier: '三级·媒体与个人', title: 'European telecoms face new redundancy mandates by 2028' },
+        ],
+      },
+      {
+        id: 'E2',
+        title: 'Anthropic 开源通用智能体确定性回放与能力沙箱协议，生产排障耗时降低 68%',
+        heatScore: 4.6, sourceCount: 5, trend: '新',
+        selections: [{ domainId: 'ai', score: 88 }],
+        representativeId: 'M2',
+        timeline: [
+          { relation: '新进展', time: '06:50', source: 'Anthropic Engineering', tier: '一级·官方一手', title: 'Deterministic Replay & Capability Sandboxes for Production Agents' },
+          { relation: '同一次发生', time: '04:10', source: 'Hacker News 热门', tier: '三级·媒体与个人', title: 'Show HN 讨论贴登顶首页（412 赞 · 189 评论）' },
+        ],
+      },
+      {
+        id: 'E5',
+        title: '美联储会议纪要释放放缓缩表信号，十年期美债收益率单日回落 14bp',
+        heatScore: 3.4, sourceCount: 4, trend: '平稳',
+        selections: [{ domainId: 'finance', score: 84 }],
+        representativeId: 'M5',
+        timeline: [
+          { relation: '新进展', time: '05:10', source: '美联储新闻发布', tier: '一级·官方一手', title: 'FOMC Minutes: Majority favor tapering balance sheet runoff in Q1' },
+        ],
+      },
+    ];
+
+    const MATERIALS = [
+      {
+        id: 'M1', eventId: 'E1', status: '精选', isForeign: true, manualLock: false,
+        title: '美商务部公布 AI 算力出口修订全文：云厂商须在 30 天内上报跨国大额训练集群租户',
+        summary: '美国商务部工业与安全局（BIS）今日生效的新规首次将云端算力租赁纳入 KYC 申报范围，单笔超过 10^25 FLOPs 的海外训练任务需向监管方留档，并微调互联带宽豁免上限。',
+        reason: '直接重塑跨国 AI 训练集群合规边界与云厂商算力资本开支，同时对 AI 产业链与半导体板块构成一手硬约束。',
+        source: '美国商务部 BIS 公告', tier: '一级·官方一手', publishedAt: '2026-12-02 07:40',
+        selections: [
+          { domainId: 'finance', score: 91, score1: 90, score2: 92 },
+          { domainId: 'ai', score: 85, score1: 84, score2: 86 },
+          { domainId: 'world', score: 82, score1: 81, score2: 83 },
+        ],
+        originalExcerpt: 'The Bureau of Industry and Security (BIS) today issued an interim final rule updating export controls on advanced computing ICs and introducing KYC reporting for IaaS providers hosting runs above 10^25 FLOPs...',
+        translatedFull: [
+          '美国商务部工业与安全局（BIS）今日发布临时最终规则，更新先进计算芯片出口管制参数，并首次为基础设施云厂商引入客户实体核验（KYC）上报义务。',
+          '凡向受限实体或其境外关联方提供超过 10^25 FLOPs 训练集群租赁的服务商，须在合约启动后 30 日内提交实体核验记录与物理集群位置摘要，过渡期至 2027 年 1 月 15 日。',
+          '硬件判定取消了单一封装面积过渡豁免，改为以双向互联带宽与总算力密度联合判定，但对高校非商业开源研究保留简化通道。',
+        ],
+      },
+      {
+        id: 'M2', eventId: 'E2', status: '精选', isForeign: true, manualLock: false,
+        title: 'Anthropic 开源智能体确定性回放与能力沙箱协议，生产排障耗时降低 68%',
+        summary: 'Anthropic 工程团队正式开源 AgentSandbox 协议与轻量运行时，将工具调用记录为离线确定性轨迹，按最小权限控制文件与网络边界，常驻内存低于 25MB。',
+        reason: '开源通用智能体工程基建的实质发布，自带可直接复用的轻量参考实现与基准数据。',
+        source: 'Anthropic Engineering', tier: '一级·官方一手', publishedAt: '2026-12-02 06:50',
+        selections: [{ domainId: 'ai', score: 88, score1: 87, score2: 89 }],
+        originalExcerpt: 'Running autonomous coding agents in production fails in non-deterministic ways. Today we release AgentSandbox with deterministic tool-call replay and capability guards...',
+        translatedFull: [
+          '生产环境中的自主智能体往往以非确定性方式失败，传统监控难以复现。今天我们开源 AgentSandbox 协议，提供确定性的工具调用录制与基于能力令牌的文件/网络边界控制。',
+          '开发者可在本地毫秒级离线重放任意决策分叉点，无需再次调用真实大模型，生产排障平均耗时下降 68%。',
+        ],
+      },
+      {
+        id: 'M4', eventId: 'E4', status: '精选', isForeign: false, manualLock: false,
+        title: '工信部与发改委发布数据要素三年行动配套细则，首批 12 个工业垂类数据集开放试点',
+        summary: '两部委印发配套实施细则，明确对开源高质量工业垂类数据集的企业给予最高 30% 算力与标注补贴，首批覆盖装备制造、新能源电池与生物医药 12 个试点。',
+        reason: '政策从框架进入可执行细则，官方口径与海外媒体密集聚焦，并因直接影响工业大模型数据供给而跨界入选 AI。',
+        source: '中国政府网政策发布', tier: '一级·官方一手', publishedAt: '2026-12-02 07:15',
+        selections: [
+          { domainId: 'china', score: 86, score1: 85, score2: 87 },
+          { domainId: 'ai', score: 78, score1: 77, score2: 79 },
+        ],
+        originalExcerpt: '为落实国务院设备更新与数据要素市场化配置三年行动方案，两部委明确在 2026—2028 年分批开放 12 个重点行业高质量工业数据集...',
+      },
+      {
+        id: 'M3', eventId: 'E3', status: '精选', isForeign: true, manualLock: false,
+        title: '欧盟正式通过数字基础设施韧性法案：2028 年前海底光缆与主权云须完成双链路冗余',
+        summary: '欧洲议会与理事会批准《数字基础设施韧性法案》，要求跨海光缆与主权云核心节点在 2028 年前建立物理隔离备份路由，并披露关键非欧盟供应链占比。',
+        reason: '48 小时内获 6 家独立国际信源连续报道，直接重塑欧洲通信与云基建投资流向。',
+        source: 'BBC World News', tier: '三级·媒体与个人', publishedAt: '2026-12-02 04:20',
+        selections: [{ domainId: 'world', score: 79, score1: 78, score2: 80 }],
+        originalExcerpt: 'European lawmakers have formally adopted the Digital Infrastructure Resilience Act, setting binding redundancy targets for undersea cables and sovereign cloud operators...',
+        translatedFull: [
+          '欧洲立法机构正式通过《数字基础设施韧性法案》，首次对跨境海底光缆与主权云运营商设定具法律约束力的物理冗余指标。',
+          '法案配套设立 28 亿欧元联合修复船队与应急切换基金，要求关键节点在 2028 年底前完成验收。',
+        ],
+      },
+      {
+        id: 'M5', eventId: 'E5', status: '精选', isForeign: true, manualLock: false,
+        title: '美联储 FOMC 纪要：多数官员支持明年一季度放缓缩表节奏，十年期美债收益率回落 14bp',
+        summary: '美联储 11 月议息会议纪要显示，多数票委判断银行准备金接近充裕下沿，倾向将国债月度缩表上限由 250 亿美元下调至 100 亿美元。',
+        reason: '央行一手货币流动性政策转向信号，附明确量化节奏区间。',
+        source: '美联储新闻发布', tier: '一级·官方一手', publishedAt: '2026-12-02 05:10',
+        selections: [{ domainId: 'finance', score: 84, score1: 83, score2: 85 }],
+        originalExcerpt: 'Participants judged that it would likely be appropriate to slow the pace of Treasury security runoff beginning in the first quarter...',
+        translatedFull: [
+          '与会官员认为准备金已稳步下降至充裕区间下沿，从明年一季度起放缓国债缩表节奏属于审慎的技术性流动性管理。',
+        ],
+      },
+      {
+        id: 'M6', eventId: null, status: '精选', isForeign: true, manualLock: true,
+        title: '实测：SQLite FTS5 加本地 14 天向量在 2GB 内存 VPS 上检索 P99 延迟低于 18ms',
+        summary: 'Simon Willison 压测实录：在单文件 SQLite WAL 模式下，纯 Go 进程暴力比对近 14 天向量并搭配 FTS5 全文搜索，常驻内存稳定 140MB，P99 延迟 17.4ms。',
+        reason: '含完整基准脚本与内存画像；站主已人工修正上调评分并锁定。',
+        source: 'Simon Willison Blog', tier: '三级·媒体与个人', publishedAt: '2026-12-02 02:35',
+        selections: [{ domainId: 'ai', score: 81, score1: 76, score2: 78 }],
+        originalExcerpt: 'I benchmarked a single-file SQLite WAL database with FTS5 and 1024-dim float32 blobs scoped to a 14-day sliding window on a 2GB VPS...',
+        translatedFull: [
+          '在 2 核 2GB 内存云主机上，面对 12 万条历史文档和 4800 个活跃事件向量，纯 Go 进程内暴力余弦检索仅耗时 4.2ms，叠加 FTS5 搜索后 P99 延迟稳定在 17.4ms，常驻内存仅 140MB。',
+        ],
+      },
+      {
+        id: 'M7', eventId: null, status: '精选', isForeign: true, manualLock: false,
+        title: '台积电 2nm 首批产能分配细节曝光：AI 加速卡客户锁定 2027 上半年超四成投片配额',
+        summary: '产业链调研显示台积电 N2 良率跨越 72% 商业门槛，首批晶圆代工单价较 3nm 上调约 18%，AI 加速卡占比首次超过四成。',
+        reason: '具具体良率、报价涨幅与产能配比硬数据，反映先进制程资本周期变化。',
+        source: 'Financial Times', tier: '三级·媒体与个人', publishedAt: '2026-12-01 23:10',
+        selections: [{ domainId: 'finance', score: 79, score1: 78, score2: 80 }],
+        originalExcerpt: 'TSMC has crossed the 72% commercial yield threshold on its N2 node ahead of volume ramp...',
+        translatedFull: [
+          '台积电 N2 节点已跨越 72% 商业良率门槛，AI 加速卡芯片厂商锁定了 2027 上半年超过 40% 的首批晶圆配额，单价较 3nm 上调约 18%。',
+        ],
+      },
+      {
+        id: 'M9', eventId: null, status: '过期资料', isForeign: true, manualLock: false,
+        title: 'Weekly Venture Roundup #412（采集超 72 小时未处理 · 已标记为过期资料）',
+        summary: '采集后超过 72 小时仍未处理的滞留资料：保留原标题供浏览，永远不花钱处理，不进入精选与日报。',
+        reason: '过期资料保护规则生效（> 72h）。',
+        source: 'MarketWatch', tier: '三级·媒体与个人', publishedAt: '2026-11-28 19:05',
+        selections: [], attachedDomains: ['finance'],
+      },
+    ];
+
+    // =========================================================================
+    // STATE
+    // =========================================================================
+    const state = {
+      view: 'home',         // home | digest | all
+      role: '站主',          // 站主 | 访客
+      theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light',
+      speed: 1,             // 1 | 4 | 0
+      searchOpen: false,
+      searchQuery: '',
+      rssOpen: false,
+      expandedCards: {},    // { "ai-M1": true } for in-card event accordion
+      modalOpen: false,
+      modalMaterialId: null,
+      modalTab: 'article',  // article | event
+      timelineOrder: 'desc',
+      budgetUsed: 11.42,
+      budgetLimit: 20.00,
+      budgetTripped: false,
+      translatedIds: {},    // { M1: 'loading' | 'done' }
+      translateError: null,
+    };
+
+    const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    const getDomain = id => DOMAINS.find(d => d.id === id);
+    const getEvent = id => EVENTS.find(e => e.id === id);
+    const getMaterial = id => MATERIALS.find(m => m.id === id);
+    const isDomVisible = id => state.role === '站主' || (getDomain(id)?.visibility === '公开');
+    const getVisibleDomains = () => state.role === '站主' ? DOMAINS : DOMAINS.filter(d => d.visibility === '公开');
+    const getVisSelections = m => (m.selections || []).filter(s => isDomVisible(s.domainId));
+
+    function getVisibleMaterials(includeAll = false) {
+      const q = state.searchQuery.trim().toLowerCase();
+      return MATERIALS.filter(m => {
+        if (!includeAll && m.status !== '精选') return false;
+        const vis = getVisSelections(m).length > 0 || (includeAll && (m.attachedDomains || []).some(isDomVisible));
+        if (!vis) return false;
+        if (!q) return true;
+        return m.title.toLowerCase().includes(q) || m.summary.toLowerCase().includes(q) || m.source.toLowerCase().includes(q);
+      });
+    }
+
+    function getVisibleEvents() {
+      return EVENTS
+        .map(ev => {
+          const vis = ev.selections.filter(s => isDomVisible(s.domainId));
+          return vis.length ? { ...ev, visSelections: vis } : null;
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.heatScore - a.heatScore);
+    }
+
+    function buildDigestColumns() {
+      const doms = getVisibleDomains();
+      const cols = doms.map(d => ({ domain: d, items: [] }));
+      const map = Object.fromEntries(cols.map(c => [c.domain.id, c]));
+      const usedEvents = new Set();
+      for (const m of getVisibleMaterials(false)) {
+        if (m.eventId && usedEvents.has(m.eventId)) continue;
+        const vis = getVisSelections(m);
+        if (!vis.length) continue;
+        const best = [...vis].sort((a, b) => b.score - a.score)[0];
+        const allBest = [...m.selections].sort((a, b) => b.score - a.score)[0];
+        const ev = m.eventId ? getEvent(m.eventId) : null;
+        if (m.eventId) usedEvents.add(m.eventId);
+        map[best.domainId]?.items.push({
+          material: m, event: ev, score: best.score,
+          isFollowUp: !!(ev && ev.digestPreviousIssue && ev.hasNewProgress),
+          rerouted: state.role === '访客' && allBest.domainId !== best.domainId,
+        });
+      }
+      return cols;
+    }
+
+    // =========================================================================
+    // INTERACTIONS & MOTION TRIGGERS
+    // =========================================================================
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById('toast-box');
+      el.textContent = msg;
+      el.style.opacity = '1';
+      el.style.transform = 'translate(-50%, 0) scale(1)';
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        el.style.opacity = '0';
+        el.style.transform = 'translate(-50%, -8px) scale(0.95)';
+      }, 2000);
+    }
+
+    function positionTabIndicator(trackId, indicatorId, attrName, activeValue) {
+      const track = document.getElementById(trackId);
+      const ind = document.getElementById(indicatorId);
+      if (!track || !ind) return;
+      const btn = track.querySelector(`[${attrName}="${activeValue}"]`);
+      if (!btn) return;
+      ind.style.width = `${btn.offsetWidth}px`;
+      ind.style.transform = `translateX(${btn.offsetLeft}px)`;
+      track.querySelectorAll('button').forEach(b => {
+        const isActive = b.getAttribute(attrName) === activeValue;
+        b.style.color = isActive ? 'var(--p-ink)' : 'var(--p-muted)';
+      });
+    }
+
+    function switchView(v) {
+      state.view = v;
+      renderMain();
+      requestAnimationFrame(() => positionTabIndicator('main-tab-track', 'main-tab-indicator', 'data-tab', state.view));
+    }
+
+    function toggleSearch() {
+      state.searchOpen = !state.searchOpen;
+      const shell = document.getElementById('search-shell');
+      shell.classList.toggle('is-open', state.searchOpen);
+      if (state.searchOpen) {
+        setTimeout(() => document.getElementById('toolbar-search-input')?.focus(), 80);
+      }
+    }
+
+    function clearOrCloseSearch() {
+      const inp = document.getElementById('toolbar-search-input');
+      if (state.searchQuery) {
+        state.searchQuery = '';
+        if (inp) inp.value = '';
+        renderMain();
+      } else {
+        state.searchOpen = false;
+        document.getElementById('search-shell').classList.remove('is-open');
+      }
+    }
+
+    function onSearchInput(val) {
+      state.searchQuery = val;
+      renderMain();
+    }
+
+    function toggleRssMenu(ev, force) {
+      if (ev) ev.stopPropagation();
+      state.rssOpen = typeof force === 'boolean' ? force : !state.rssOpen;
+      document.getElementById('rss-popover').classList.toggle('is-open', state.rssOpen);
+      document.getElementById('rss-chevron').style.transform = state.rssOpen ? 'rotate(180deg)' : 'rotate(0deg)';
+      updateRssMenuContent();
+    }
+
+    function updateRssMenuContent() {
+      document.getElementById('menu-role-label').textContent = state.role;
+      document.getElementById('menu-budget-label').textContent = `$${state.budgetUsed.toFixed(2)}/$${state.budgetLimit}`;
+      document.getElementById('menu-private-rss').style.display = state.role === '站主' ? 'flex' : 'none';
+      document.getElementById('menu-breaker-text').textContent = state.budgetTripped ? '✅ 解除预算熔断模拟' : '⚡ 模拟触发预算熔断';
+    }
+
+    document.addEventListener('click', (e) => {
+      const anchor = document.getElementById('rss-menu-anchor');
+      if (state.rssOpen && anchor && !anchor.contains(e.target)) {
+        toggleRssMenu(null, false);
+      }
+    });
+
+    function toggleAccordion(key, ev) {
+      if (ev) ev.stopPropagation();
+      state.expandedCards[key] = !state.expandedCards[key];
+      const wrap = document.getElementById(`acc-${key}`);
+      const btn = document.getElementById(`acc-btn-${key}`);
+      if (wrap) wrap.classList.toggle('is-open', !!state.expandedCards[key]);
+      if (btn) btn.textContent = state.expandedCards[key] ? '▴ 收起进展' : '▾ 展开进展';
+    }
+
+    // Principle 2 + 4: Compute modal transform-origin from clicked trigger element!
+    function openModal(materialId, tab = 'article', clickEv) {
+      state.modalMaterialId = materialId;
+      state.modalTab = tab;
+      state.translateError = null;
+      state.modalOpen = true;
+
+      const shell = document.getElementById('focus-modal-shell');
+      if (clickEv && clickEv.currentTarget) {
+        const rect = clickEv.currentTarget.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        // Subtle directional bias (clamped 20%..80%) so large modal feels anchored to click without flying wildly
+        const ox = Math.max(20, Math.min(80, Math.round((cx / window.innerWidth) * 100)));
+        const oy = Math.max(20, Math.min(80, Math.round((cy / window.innerHeight) * 100)));
+        shell.style.setProperty('--modal-ox', `${ox}%`);
+        shell.style.setProperty('--modal-oy', `${oy}%`);
+      } else {
+        shell.style.setProperty('--modal-ox', '50%');
+        shell.style.setProperty('--modal-oy', '50%');
+      }
+
+      renderModalBody();
+      document.getElementById('app-root').classList.add('modal-open');
+      document.getElementById('focus-modal-backdrop').classList.add('is-open');
+      requestAnimationFrame(() => positionTabIndicator('modal-tab-track', 'modal-tab-indicator', 'data-mtab', state.modalTab));
+    }
+
+    function closeModal() {
+      state.modalOpen = false;
+      document.getElementById('app-root').classList.remove('modal-open');
+      document.getElementById('focus-modal-backdrop').classList.remove('is-open');
+    }
+
+    function switchModalTab(tab) {
+      state.modalTab = tab;
+      renderModalBody();
+      requestAnimationFrame(() => positionTabIndicator('modal-tab-track', 'modal-tab-indicator', 'data-mtab', state.modalTab));
+    }
+
+    function toggleTimelineOrder() {
+      state.timelineOrder = state.timelineOrder === 'desc' ? 'asc' : 'desc';
+      renderModalBody();
+    }
+
+    function triggerTranslation(matId) {
+      const m = getMaterial(matId);
+      if (!m || !m.isForeign) return;
+      state.translateError = null;
+      if (state.translatedIds[matId] === 'done') return;
+      if (state.budgetTripped) {
+        state.translateError = '当前处于「预算熔断」状态：已暂停一切付费翻译请求。可在右上「订阅与状态」菜单解除模拟。';
+        renderModalBody();
+        return;
+      }
+      state.translatedIds[matId] = 'loading';
+      renderModalBody();
+      setTimeout(() => {
+        state.translatedIds[matId] = 'done';
+        state.budgetUsed = Number((state.budgetUsed + 0.02).toFixed(2));
+        renderModalBody();
+        updateRssMenuContent();
+      }, 340);
+    }
+
+    function setSpeed(mul) {
+      state.speed = mul;
+      document.getElementById('app-root').style.setProperty('--speed-mul', String(mul));
+      renderDock();
+      showToast(mul === 1 ? '实速模式 (1x · 160–240ms)' : mul === 4 ? '0.25x 慢放拆帧：观察透明度先完成与微回弹' : '已关闭动效（无动效对照）');
+    }
+
+    function toggleRole() {
+      state.role = state.role === '站主' ? '访客' : '站主';
+      if (state.modalOpen) closeModal();
+      renderMain();
+      renderDock();
+      updateRssMenuContent();
+      showToast(`已切换至「${state.role}视角」`);
+    }
+
+    function toggleTheme() {
+      state.theme = state.theme === 'light' ? 'dark' : 'light';
+      const root = document.getElementById('app-root');
+      root.classList.toggle('mode-light', state.theme === 'light');
+      root.classList.toggle('mode-dark', state.theme === 'dark');
+      renderDock();
+    }
+
+    function toggleBudgetTripped() {
+      state.budgetTripped = !state.budgetTripped;
+      updateRssMenuContent();
+      showToast(state.budgetTripped ? '⚠ 已模拟预算熔断：点击外文全文翻译将触发拦截' : '✅ 已恢复正常预算状态');
+    }
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && state.modalOpen) closeModal();
+    });
+    window.addEventListener('resize', () => {
+      positionTabIndicator('main-tab-track', 'main-tab-indicator', 'data-tab', state.view);
+      if (state.modalOpen) positionTabIndicator('modal-tab-track', 'modal-tab-indicator', 'data-mtab', state.modalTab);
+    });
+
+    // =========================================================================
+    // RENDERERS
+    // =========================================================================
+    function renderScoreTipBadge(dom, sel) {
+      return `
+        <span class="has-tip inline-flex items-center">
+          <span class="font-mono-num text-xs font-bold px-1.5 py-0.5 rounded cursor-default"
+                style="background: ${dom.color}18; color: ${dom.color};">${sel.score}</span>
+          <span class="tip-bubble">
+            <strong>${esc(dom.name)} 两次独立评分</strong><br/>
+            (${sel.score1} + ${sel.score2}) / 2 = ${sel.score} 分<br/>
+            <span style="opacity:.75">门槛：${esc(dom.thresholds)} · 不暴露信源打分</span>
+          </span>
+        </span>
+      `;
+    }
+
+    function renderHeatTipBadge(ev) {
+      if (!ev) return '';
+      return `
+        <span class="has-tip inline-flex items-center">
+          <span class="font-mono-num text-[11px] font-semibold px-1.5 py-0.5 rounded-full cursor-default"
+                style="background: var(--p-hot-soft); color: var(--p-hot);">
+            🔥${ev.sourceCount}源 ${ev.trend === '上升' ? '↑' : ev.trend === '新' ? '★' : ''}
+          </span>
+          <span class="tip-bubble">
+            <strong>全站事件热度 · ${ev.heatScore}</strong><br/>
+            48h 内 ${ev.sourceCount} 家独立信源报道<br/>
+            <span style="opacity:.75">24h 半衰期 · 较 6h 前「${esc(ev.trend)}」</span>
+          </span>
+        </span>
+      `;
+    }
+
+    function renderMain() {
+      const main = document.getElementById('bento-main');
+      const visDoms = getVisibleDomains();
+      const visMats = getVisibleMaterials(false);
+      const visEvents = getVisibleEvents();
+
+      if (state.view === 'digest') {
+        const cols = buildDigestColumns();
+        main.innerHTML = `
+          <div class="rounded-2xl border border-line bg-surface p-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="text-xs font-semibold uppercase tracking-wider" style="color: var(--p-accent);">北京时间 08:00 纯规则日报</div>
+              <h1 class="text-xl font-bold text-ink mt-0.5 m-0">2026-12-02 当日要闻汇总</h1>
+            </div>
+            <span class="text-xs px-3 py-1.5 rounded-xl bg-subtle text-secondary">
+              ${state.role === '站主' ? '站主完整版（4 领域 · 同事件按最高分单次落栏）' : '访客公开版（仅在公开领域重排落栏 · 零泄露）'}
+            </span>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            ${cols.map(col => `
+              <div class="rounded-2xl border border-line bg-surface p-4 space-y-3">
+                <div class="flex items-center justify-between pb-2.5 border-b border-line">
+                  <div class="flex items-center gap-2">
+                    <span class="w-2.5 h-2.5 rounded-full" style="background: ${col.domain.color};"></span>
+                    <h2 class="text-sm font-bold text-ink m-0">${col.domain.visibility === '私密' ? '🔒 ' : ''}${esc(col.domain.name)}</h2>
+                  </div>
+                  <span class="text-xs font-mono-num text-muted">${col.items.length} 条</span>
+                </div>
+                ${col.items.map(entry => `
+                  <div onclick="openModal('${entry.material.id}','article',event)" class="p-3 rounded-xl bg-subtle hover-row cursor-pointer space-y-1">
+                    <div class="flex flex-wrap items-center gap-2 text-xs">
+                      <span class="font-mono-num font-bold" style="color: ${col.domain.color};">${entry.score} 分</span>
+                      <span class="text-muted">${esc(entry.material.source)}</span>
+                      ${entry.isFollowUp ? `<span class="px-1.5 py-0.5 rounded bg-surface" style="color: var(--p-accent);">新进展跟进</span>` : ''}
+                      ${entry.rerouted ? `<span class="px-1.5 py-0.5 rounded bg-surface" style="color: var(--p-green);">访客公开重排落栏</span>` : ''}
+                    </div>
+                    <div class="text-sm font-bold text-ink leading-snug">${esc(entry.material.title)}</div>
+                    <p class="text-xs text-secondary m-0 line-clamp-2">${esc(entry.material.summary)}</p>
+                  </div>
+                `).join('')}
+              </div>
+            `).join('')}
+          </div>
+        `;
+        return;
+      }
+
+      if (state.view === 'all') {
+        const allMats = getVisibleMaterials(true);
+        main.innerHTML = `
+          <div class="rounded-2xl border border-line bg-surface p-5 space-y-3">
+            <div class="flex items-center justify-between">
+              <h1 class="text-base font-bold text-ink m-0">全部资料档案（含未入选与 72h 过期资料）</h1>
+              <span class="text-xs text-muted font-mono-num">共 ${allMats.length} 条可见</span>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+              ${allMats.map(m => `
+                <div onclick="openModal('${m.id}','article',event)" class="p-3.5 rounded-xl border border-line hover-row cursor-pointer space-y-1.5">
+                  <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                    ${getVisSelections(m).map(s => {
+                      const d = getDomain(s.domainId);
+                      return `<span class="px-1.5 py-0.5 rounded font-medium" style="background:${d.color}18;color:${d.color};">${esc(d.name)} ${s.score}</span>`;
+                    }).join('')}
+                    ${m.status !== '精选' ? `<span class="px-1.5 py-0.5 rounded bg-subtle text-muted">${esc(m.status)}</span>` : ''}
+                  </div>
+                  <div class="text-sm font-bold text-ink leading-snug">${esc(m.title)}</div>
+                  <div class="text-xs text-muted flex justify-between">
+                    <span>${esc(m.source)}</span>
+                    <span class="font-mono-num">${esc(m.publishedAt)}</span>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      // HOME: Layout D Bento Morning Briefing
+      const lead = visMats[0];
+      main.innerHTML = `
+        <!-- Top Row: Morning Lead (7 cols) + Global Heat Top 4 (5 cols) -->
+        <section class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div class="lg:col-span-7 rounded-2xl border border-line bg-surface p-5 flex flex-col justify-between gap-4">
+            ${lead ? `
+              <div class="space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full"
+                        style="background: var(--p-accent-soft); color: var(--p-accent);">
+                    ☀ 今日 08:00 晨间焦点 · ${visDoms.length} 个可见关注领域
+                  </span>
+                  <button onclick="switchView('digest')" class="text-xs font-medium underline cursor-pointer" style="color: var(--p-accent);">
+                    查看完整日报 →
+                  </button>
+                </div>
+                <h1 onclick="openModal('${lead.id}','article',event)" class="text-xl sm:text-2xl font-bold text-ink leading-snug hover:underline cursor-pointer m-0">
+                  ${esc(lead.title)}
+                </h1>
+                <p class="text-sm text-secondary leading-relaxed m-0">${esc(lead.summary)}</p>
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-line text-xs">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  ${getVisSelections(lead).map(s => renderScoreTipBadge(getDomain(s.domainId), s)).join('')}
+                  ${lead.eventId ? renderHeatTipBadge(getEvent(lead.eventId)) : ''}
+                  <span class="text-muted">${esc(lead.source)}</span>
+                </div>
+                <button onclick="openModal('${lead.id}','article',event)" class="px-3 py-1.5 rounded-xl font-medium cursor-pointer bg-subtle text-ink hover-row">
+                  打开专注精读 →
+                </button>
+              </div>
+            ` : `<div class="text-sm text-muted py-8 text-center">无匹配检索结果的精选资料</div>`}
+          </div>
+
+          <div class="lg:col-span-5 rounded-2xl border border-line bg-surface p-5 space-y-3">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold uppercase tracking-wider text-ink">🔥 全站热点事件 TOP ${visEvents.length}</span>
+              <span class="text-xs font-mono-num text-muted">点击直达时间线</span>
+            </div>
+            <div class="space-y-2">
+              ${visEvents.slice(0, 4).map(ev => `
+                <div onclick="openModal('${ev.representativeId}','event',event)"
+                     class="p-2.5 rounded-xl bg-subtle hover-row cursor-pointer flex items-center justify-between gap-3">
+                  <div class="min-w-0">
+                    <div class="text-xs sm:text-sm font-semibold text-ink truncate">${esc(ev.title)}</div>
+                    <div class="text-[11px] text-muted mt-0.5">${ev.visSelections.map(s => getDomain(s.domainId).name).join(' / ')}</div>
+                  </div>
+                  ${renderHeatTipBadge(ev)}
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </section>
+
+        <!-- Parallel Domain Columns Matrix (2x2 for Owner, 2 wide cols for Guest) -->
+        <section>
+          <div class="flex items-center justify-between mb-2.5 px-1">
+            <h2 class="text-xs font-bold uppercase tracking-wider text-muted m-0">关注领域并行对照${state.searchQuery ? `（检索：“${esc(state.searchQuery)}”）` : ''}</h2>
+            <span class="text-xs text-muted">${state.role === '访客' ? '访客模式：仅公开领域并行展示' : '站主模式：四领域全景'}</span>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            ${visDoms.map(dom => {
+              const items = visMats.filter(m => m.selections.some(s => s.domainId === dom.id));
+              return `
+                <div class="rounded-2xl border border-line bg-surface overflow-hidden flex flex-col">
+                  <div class="px-4 py-3 border-b border-line flex items-center justify-between" style="background: ${dom.color}0d;">
+                    <div class="flex items-center gap-2">
+                      <span class="w-2.5 h-2.5 rounded-full" style="background: ${dom.color};"></span>
+                      <h3 class="text-sm font-bold text-ink m-0">${dom.visibility === '私密' ? '🔒 ' : ''}${esc(dom.name)}</h3>
+                      <span class="text-[11px] px-1.5 py-0.5 rounded bg-surface border border-line text-muted">${esc(dom.mode)}</span>
+                    </div>
+                    <span class="text-[11px] font-mono-num text-muted">${esc(dom.visibility)} · ${items.length}条</span>
+                  </div>
+                  <div class="divide-y divide-[var(--p-border)] flex-1">
+                    ${items.length === 0 ? `<div class="p-6 text-center text-xs text-muted">当前筛选下暂无精选</div>` : items.map(m => {
+                      const sel = m.selections.find(s => s.domainId === dom.id);
+                      const ev = m.eventId ? getEvent(m.eventId) : null;
+                      const accKey = `${dom.id}-${m.id}`;
+                      const isOpen = !!state.expandedCards[accKey];
+                      return `
+                        <div class="p-4 space-y-2 transition-colors hover-row">
+                          <div class="flex items-center justify-between gap-2 text-xs">
+                            <span class="text-muted truncate">${esc(m.source)} · ${esc(m.tier.slice(0, 2))}</span>
+                            <div class="flex items-center gap-1.5 shrink-0">
+                              ${m.manualLock ? `<span class="text-[11px]" style="color: var(--p-purple);">🔒人工修正</span>` : ''}
+                              ${ev ? renderHeatTipBadge(ev) : ''}
+                              ${renderScoreTipBadge(dom, sel)}
+                            </div>
+                          </div>
+
+                          <div onclick="openModal('${m.id}','article',event)" class="cursor-pointer space-y-1">
+                            <div class="text-sm font-bold text-ink leading-snug hover:underline">${esc(m.title)}</div>
+                            <p class="text-xs text-secondary leading-relaxed line-clamp-2 m-0">${esc(m.summary)}</p>
+                          </div>
+
+                          <!-- Principle 2 + 4: Smooth Accordion directly below trigger (neighbors yield cleanly) -->
+                          ${ev ? `
+                            <div class="pt-1 flex items-center justify-between text-[11px]">
+                              <button id="acc-btn-${accKey}" onclick="toggleAccordion('${accKey}', event)"
+                                      class="px-2 py-0.5 rounded-md bg-subtle text-secondary hover:text-ink cursor-pointer font-medium">
+                                ${isOpen ? '▴ 收起进展' : `▾ 展开进展 (${ev.timeline.length})`}
+                              </button>
+                              <button onclick="openModal('${m.id}','article',event)" class="text-muted hover:text-ink cursor-pointer">
+                                精读 / 翻译 →
+                              </button>
+                            </div>
+                            <div id="acc-${accKey}" class="accordion-wrap ${isOpen ? 'is-open' : ''}">
+                              <div class="accordion-inner">
+                                <div class="accordion-body pt-2 mt-1 border-t border-dashed border-line space-y-1.5">
+                                  ${ev.timeline.map(n => `
+                                    <div class="flex items-start gap-2 text-[11px]">
+                                      <span class="font-mono-num text-muted shrink-0 w-10">${esc(n.time.slice(-5))}</span>
+                                      <span class="px-1 rounded shrink-0" style="background: ${n.relation === '新进展' ? 'var(--p-accent-soft)' : 'var(--p-subtle)'}; color: ${n.relation === '新进展' ? 'var(--p-accent)' : 'var(--p-muted)'};">${esc(n.relation)}</span>
+                                      <span class="text-secondary truncate"><strong class="text-ink">${esc(n.source)}</strong>：${esc(n.title)}</span>
+                                    </div>
+                                  `).join('')}
+                                </div>
+                              </div>
+                            </div>
+                          ` : ''}
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </section>
+      `;
+    }
+
+    function renderModalBody() {
+      const m = getMaterial(state.modalMaterialId);
+      const body = document.getElementById('focus-modal-body');
+      const evTabBtn = document.getElementById('modal-event-tab-btn');
+      if (!m) return;
+      const ev = m.eventId ? getEvent(m.eventId) : null;
+      evTabBtn.style.display = ev ? 'inline-block' : 'none';
+      if (ev) evTabBtn.textContent = `事件时间线 (${ev.timeline.length})`;
+
+      if (state.modalTab === 'event' && ev) {
+        const rows = [...ev.timeline];
+        if (state.timelineOrder === 'asc') rows.reverse();
+        body.innerHTML = `
+          <div class="stagger-item stagger-1 flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">${renderHeatTipBadge(ev)}</div>
+            <button onclick="toggleTimelineOrder()" class="text-xs px-2.5 py-1 rounded-lg border border-line bg-subtle text-secondary hover-row cursor-pointer">
+              排序：${state.timelineOrder === 'desc' ? '最新在前 ↓' : '最早在前 ↑'}
+            </button>
+          </div>
+          <h2 class="stagger-item stagger-2 text-lg font-bold text-ink m-0 leading-snug">${esc(ev.title)}</h2>
+          <div class="stagger-item stagger-3 space-y-3 pl-3 border-l-2 border-line pt-1">
+            ${rows.map(node => `
+              <div class="relative pl-3">
+                <span class="absolute -left-[19px] top-1.5 w-2.5 h-2.5 rounded-full border-2"
+                      style="background: ${node.relation === '新进展' ? 'var(--p-accent)' : 'var(--p-surface)'}; border-color: ${node.relation === '新进展' ? 'var(--p-accent)' : 'var(--p-border-strong)'};"></span>
+                <div class="flex flex-wrap items-center gap-2 text-xs text-muted mb-0.5">
+                  <span class="font-mono-num">${esc(node.time)}</span>
+                  <span class="px-1.5 py-0.5 rounded font-medium" style="background: ${node.relation === '新进展' ? 'var(--p-accent-soft)' : 'var(--p-subtle)'}; color: ${node.relation === '新进展' ? 'var(--p-accent)' : 'var(--p-muted)'};">${esc(node.relation)}</span>
+                  <span class="font-medium text-secondary">${esc(node.source)}</span>
+                </div>
+                <div class="text-sm font-semibold text-ink">${esc(node.title)}</div>
+              </div>
+            `).join('')}
+          </div>
+        `;
+        return;
+      }
+
+      const trStatus = state.translatedIds[m.id];
+      body.innerHTML = `
+        <div class="stagger-item stagger-1 flex flex-wrap items-center gap-2 text-xs">
+          ${getVisSelections(m).map(s => renderScoreTipBadge(getDomain(s.domainId), s)).join('')}
+          <span class="px-1.5 py-0.5 rounded bg-subtle text-muted">${esc(m.tier)}</span>
+          ${m.manualLock ? `<span class="px-1.5 py-0.5 rounded font-medium" style="background: var(--p-purple-soft); color: var(--p-purple);">🔒 站主人工修正锁定</span>` : ''}
+        </div>
+
+        <div class="stagger-item stagger-2 space-y-1.5">
+          <h2 class="text-lg sm:text-xl font-bold text-ink leading-snug m-0">${esc(m.title)}</h2>
+          <div class="text-xs text-muted flex flex-wrap items-center gap-2">
+            <span class="font-medium text-secondary">${esc(m.source)}</span>
+            <span>·</span>
+            <span class="font-mono-num">${esc(m.publishedAt)} (UTC+8)</span>
+          </div>
+        </div>
+
+        <div class="stagger-item stagger-3 rounded-xl p-4 border border-line bg-subtle space-y-2">
+          <div class="text-xs font-semibold uppercase tracking-wider text-muted">答案前置摘要</div>
+          <p class="text-sm text-ink leading-relaxed m-0">${esc(m.summary)}</p>
+          <div class="pt-2 border-t border-line text-xs text-secondary"><strong class="text-ink">入选理由：</strong>${esc(m.reason)}</div>
+        </div>
+
+        <div class="stagger-item stagger-4 rounded-xl p-4 border border-line bg-surface space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-semibold text-ink">${m.isForeign ? '外文原文 · 按需全文翻译' : '中文原文节选'}</span>
+            ${m.isForeign ? (
+              trStatus === 'done'
+                ? `<span class="text-xs px-2 py-0.5 rounded-full font-medium" style="background: var(--p-green-soft); color: var(--p-green);">⚡ 已命中 SQLite 缓存 · $0.00</span>`
+                : trStatus === 'loading'
+                  ? `<span class="text-xs px-2.5 py-1 rounded-lg" style="background: var(--p-accent-soft); color: var(--p-accent);">翻译并写入缓存中…</span>`
+                  : `<button onclick="triggerTranslation('${m.id}')" class="text-xs px-3 py-1.5 rounded-lg font-medium text-white cursor-pointer hover:opacity-90" style="background: var(--p-accent);">查看全文翻译（体验段落错开入场）</button>`
+            ) : ''}
+          </div>
+          ${state.translateError ? `<div class="text-xs p-2.5 rounded-lg border" style="background: var(--p-amber-soft); color: var(--p-amber); border-color: var(--p-amber);">⚠ ${esc(state.translateError)}</div>` : ''}
+          ${trStatus === 'done' && m.translatedFull
+            ? `<div class="space-y-2.5 text-sm text-ink leading-relaxed pt-2 border-t border-line">
+                ${m.translatedFull.map((p, idx) => `<p class="tr-para m-0" style="animation-delay: calc(${idx * 55}ms * var(--speed-mul));">${esc(p)}</p>`).join('')}
+              </div>`
+            : `<div class="text-xs text-muted leading-relaxed italic">"${esc(m.originalExcerpt || m.title)}"</div>`
+          }
+        </div>
+      `;
+    }
+
+    function renderDock() {
+      [1, 4, 0].forEach(s => {
+        const b = document.getElementById(`spd-${s}`);
+        const active = state.speed === s;
+        b.style.background = active ? '#3b82f6' : 'transparent';
+        b.style.color = active ? '#ffffff' : 'var(--p-dock-muted)';
+        b.style.fontWeight = active ? '600' : '400';
+      });
+      document.getElementById('dock-role').textContent = state.role === '站主' ? '🔑 站主' : '👁 访客';
+      document.getElementById('dock-theme').textContent = state.theme === 'light' ? '☾' : '☀';
+    }
+
+    // Boot
+    renderMain();
+    renderDock();
+    updateRssMenuContent();
+    requestAnimationFrame(() => positionTabIndicator('main-tab-track', 'main-tab-indicator', 'data-tab', state.view));
+  </script>
+</body>
+</html>

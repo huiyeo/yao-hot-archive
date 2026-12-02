@@ -1,0 +1,2226 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>yao-hot · UI 原型对比器 (PROTOTYPE)</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    /*
+     * PROTOTYPE PLAN (throwaway UI exploration for yao-hot):
+     * Four structurally distinct UI variants for yao-hot (A: Editorial Broadsheet,
+     * B: Dense Wire & Split-Pane, C: Event-First Pulse, D: Bento Morning Briefing),
+     * switchable via ?variant=A|B|C|D, floating bottom bar, or Left/Right arrow keys.
+     * In-memory state only; validates visual hierarchy, density, visibility isolation,
+     * daily digest column deduplication, and on-demand translation UX before Go HTML template build.
+     */
+
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; min-height: 100%; }
+
+    .font-editorial {
+      font-family: "Songti SC", "Noto Serif SC", "Source Han Serif SC", Georgia, "Times New Roman", serif;
+    }
+    .font-sans-ui {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Inter", system-ui, sans-serif;
+    }
+    .font-mono-num {
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Scoped Theme Tokens on #proto-root (never overriding :root) */
+    #proto-root.mode-light {
+      --p-bg: #f8f7f4;
+      --p-bg-editorial: #faf8f3;
+      --p-bg-wire: #f4f5f7;
+      --p-bg-pulse: #f7f8fa;
+      --p-bg-bento: #f1f3f6;
+      --p-surface: #ffffff;
+      --p-surface-subtle: #f1f0ec;
+      --p-surface-hover: #eceae3;
+      --p-ink: #141413;
+      --p-ink-secondary: #4a4a46;
+      --p-ink-muted: #76756f;
+      --p-border: #e4e2da;
+      --p-border-strong: #c9c6ba;
+      --p-accent: #1d4ed8;
+      --p-accent-soft: #eff6ff;
+      --p-editorial-accent: #991b1b;
+      --p-editorial-soft: #fef2f2;
+      --p-hot: #c2410c;
+      --p-hot-soft: #fff7ed;
+      --p-green: #15803d;
+      --p-green-soft: #f0fdf4;
+      --p-purple: #6d28d9;
+      --p-purple-soft: #f5f3ff;
+      --p-amber: #b45309;
+      --p-amber-soft: #fffbeb;
+      --p-dock-bg: #111214;
+      --p-dock-ink: #f8fafc;
+      --p-dock-muted: #94a3b8;
+      --p-dock-border: #272a30;
+    }
+
+    #proto-root.mode-dark {
+      --p-bg: #0e1013;
+      --p-bg-editorial: #121110;
+      --p-bg-wire: #0b0d10;
+      --p-bg-pulse: #0e1116;
+      --p-bg-bento: #0b0d11;
+      --p-surface: #171a20;
+      --p-surface-subtle: #1e222a;
+      --p-surface-hover: #252a34;
+      --p-ink: #f2f3f5;
+      --p-ink-secondary: #b9bec7;
+      --p-ink-muted: #848b98;
+      --p-border: #262b35;
+      --p-border-strong: #39404f;
+      --p-accent: #60a5fa;
+      --p-accent-soft: rgba(59, 130, 246, 0.16);
+      --p-editorial-accent: #f87171;
+      --p-editorial-soft: rgba(239, 68, 68, 0.14);
+      --p-hot: #fb923c;
+      --p-hot-soft: rgba(249, 115, 22, 0.15);
+      --p-green: #4ade80;
+      --p-green-soft: rgba(34, 197, 94, 0.14);
+      --p-purple: #c084fc;
+      --p-purple-soft: rgba(168, 85, 247, 0.16);
+      --p-amber: #fbbf24;
+      --p-amber-soft: rgba(245, 158, 11, 0.15);
+      --p-dock-bg: #f4f5f7;
+      --p-dock-ink: #111318;
+      --p-dock-muted: #525966;
+      --p-dock-border: #d5d9e2;
+    }
+
+    #proto-root {
+      color: var(--p-ink);
+      background: var(--p-bg);
+      min-height: 100vh;
+      padding-bottom: 84px;
+      transition: background-color 160ms ease, color 160ms ease;
+    }
+
+    .bg-surface { background-color: var(--p-surface); }
+    .bg-subtle { background-color: var(--p-surface-subtle); }
+    .text-ink { color: var(--p-ink); }
+    .text-secondary { color: var(--p-ink-secondary); }
+    .text-muted { color: var(--p-ink-muted); }
+    .border-line { border-color: var(--p-border); }
+    .border-strong { border-color: var(--p-border-strong); }
+
+    .hover-row:hover { background-color: var(--p-surface-hover); }
+
+    /* Variant-specific background tones */
+    #proto-root.variant-A { background-color: var(--p-bg-editorial); }
+    #proto-root.variant-B { background-color: var(--p-bg-wire); }
+    #proto-root.variant-C { background-color: var(--p-bg-pulse); }
+    #proto-root.variant-D { background-color: var(--p-bg-bento); }
+
+    /* Custom subtle scrollbars */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--p-border-strong); border-radius: 999px; }
+
+    /* Editorial hairline rules */
+    .broadsheet-double-rule {
+      border-top: 3px solid var(--p-ink);
+      border-bottom: 1px solid var(--p-ink);
+      height: 6px;
+    }
+
+    /* Hide scrollbar for horizontal chip strip */
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+</head>
+<body class="font-sans-ui antialiased m-0 p-0">
+  <div id="proto-root" class="mode-light variant-A">
+    <!-- Dynamic Variant Canvas -->
+    <div id="app-canvas"></div>
+
+    <!-- Floating State Inspector Popover (Rule 5: Expose State) -->
+    <div id="state-drawer" class="hidden fixed bottom-20 left-1/2 -translate-x-1/2 z-50 w-[min(94vw,680px)] rounded-2xl shadow-2xl border p-4 text-xs"
+         style="background: var(--p-dock-bg); color: var(--p-dock-ink); border-color: var(--p-dock-border);">
+      <div class="flex items-center justify-between gap-2 pb-2.5 mb-3 border-b" style="border-color: var(--p-dock-border);">
+        <div class="flex items-center gap-2">
+          <span class="inline-flex h-2 w-2 rounded-full bg-emerald-400"></span>
+          <span class="font-semibold tracking-wide">PROTOTYPE STATE · 实时状态与场景模拟</span>
+        </div>
+        <button onclick="toggleStateDrawer(false)" class="px-2 py-0.5 rounded hover:opacity-80 cursor-pointer" style="color: var(--p-dock-muted);">关闭 ✕</button>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+        <div class="rounded-xl p-2.5 space-y-2" style="background: rgba(128,128,128,0.12);">
+          <div class="font-medium opacity-80">模拟边界条件（切换后立即在当前方案生效）</div>
+          <div class="flex flex-wrap gap-2">
+            <button onclick="toggleRole()" class="px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition"
+                    style="background: rgba(59,130,246,0.22); color: var(--p-dock-ink);">
+              当前视角：<span id="st-role-btn"></span>（点击切换）
+            </button>
+            <button onclick="toggleBudgetTripped()" class="px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition"
+                    style="background: rgba(245,158,11,0.22); color: var(--p-dock-ink);">
+              预算熔断：<span id="st-budget-btn"></span>
+            </button>
+            <button onclick="resetPrototypeState()" class="px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition"
+                    style="background: rgba(148,163,184,0.2); color: var(--p-dock-ink);">
+              重置翻译缓存与筛选
+            </button>
+          </div>
+          <p class="leading-relaxed opacity-75">
+            提示：切换「站主 / 访客」后，请分别查看「首页」「今日日报」和「搜索」，验证私密领域（财经、中国新闻）零泄露及跨领域事件在日报中的自动重排。
+          </p>
+        </div>
+        <pre id="st-json" class="font-mono-num text-[11px] leading-relaxed rounded-xl p-2.5 overflow-x-auto m-0"
+             style="background: rgba(128,128,128,0.12); max-height: 150px;"></pre>
+      </div>
+    </div>
+
+    <!-- Floating Bottom Prototype Switcher (Per prototype/UI.md) -->
+    <div id="prototype-switcher"
+         class="fixed bottom-3.5 left-1/2 -translate-x-1/2 z-50 max-w-[96vw] flex items-center gap-1.5 sm:gap-2 px-2.5 py-1.5 rounded-full shadow-2xl border backdrop-blur-md"
+         style="background: var(--p-dock-bg); color: var(--p-dock-ink); border-color: var(--p-dock-border);">
+      <!-- Left Arrow -->
+      <button onclick="cycleVariant(-1)" title="上一个方案 (键盘 ←)" aria-label="上一个方案"
+              class="h-8 w-8 shrink-0 rounded-full flex items-center justify-center cursor-pointer transition hover:opacity-80"
+              style="background: rgba(128,128,128,0.16);">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/></svg>
+      </button>
+
+      <!-- Variant Label & Quick Pills -->
+      <div class="flex items-center gap-1 overflow-x-auto no-scrollbar">
+        <span class="hidden md:inline-block text-[11px] font-mono-num uppercase tracking-wider px-1.5 opacity-60">PROTOTYPE</span>
+        <div id="switcher-pills" class="flex items-center gap-1"></div>
+      </div>
+
+      <!-- Right Arrow -->
+      <button onclick="cycleVariant(1)" title="下一个方案 (键盘 →)" aria-label="下一个方案"
+              class="h-8 w-8 shrink-0 rounded-full flex items-center justify-center cursor-pointer transition hover:opacity-80"
+              style="background: rgba(128,128,128,0.16);">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>
+      </button>
+
+      <div class="h-5 w-px shrink-0 opacity-25" style="background: var(--p-dock-ink);"></div>
+
+      <!-- Role Quick Toggle -->
+      <button id="dock-role-toggle" onclick="toggleRole()" title="切换站主 / 访客视角"
+              class="h-8 px-2.5 shrink-0 rounded-full text-xs font-medium flex items-center gap-1.5 cursor-pointer transition hover:opacity-85"
+              style="background: rgba(128,128,128,0.16);">
+      </button>
+
+      <!-- Theme Quick Toggle -->
+      <button id="dock-theme-toggle" onclick="toggleTheme()" title="切换浅色 / 深色外观"
+              class="h-8 w-8 shrink-0 rounded-full flex items-center justify-center cursor-pointer transition hover:opacity-85"
+              style="background: rgba(128,128,128,0.16);">
+      </button>
+
+      <!-- State Drawer Toggle -->
+      <button id="dock-state-toggle" onclick="toggleStateDrawer()" title="查看并模拟原型状态"
+              class="h-8 px-2.5 shrink-0 rounded-full text-xs font-mono-num flex items-center gap-1 cursor-pointer transition hover:opacity-85"
+              style="background: rgba(128,128,128,0.16);">
+        <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+        <span class="hidden sm:inline">State</span>
+      </button>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. DOMAIN DATASET (Strictly aligned with yao-hot GLOSSARY.md & Issue #1)
+    // =========================================================================
+    const VARIANTS = [
+      { key: 'A', name: '编辑部大报', short: '大报', tagline: '晨报排版 · 衬线阅读感 · 轻分割线' },
+      { key: 'B', name: '高频情报台', short: '情报台', tagline: '三栏工作台 · 高密度列表 · 右侧常驻预览' },
+      { key: 'C', name: '事件时间轴', short: '时间轴', tagline: '事件优先 · 脉搏流展开进展 · 侧滑精读' },
+      { key: 'D', name: '多栏专栏看板', short: '看板', tagline: 'Bento 总览 · 四领域并行对照 · 专注弹窗' },
+    ];
+
+    const DOMAINS = [
+      {
+        id: 'ai',
+        name: 'AI',
+        slug: 'ai',
+        visibility: '公开',
+        mode: '逐条评分',
+        thresholds: '60 / 65 / 76',
+        color: '#2563eb',
+        desc: '模型与产品实质发布、开源通用智能体框架与关键基建、可复用方法与研究。',
+      },
+      {
+        id: 'finance',
+        name: '财经',
+        slug: 'finance',
+        visibility: '私密',
+        mode: '逐条评分',
+        thresholds: '60 / 65 / 76',
+        color: '#7c3aed',
+        desc: '央行与监管政策、核心财报并购、产业链与资本市场结构性变化。',
+      },
+      {
+        id: 'world',
+        name: '国际新闻',
+        slug: 'world',
+        visibility: '公开',
+        mode: '热度驱动',
+        thresholds: '48h≥3信源 · 55/60/68',
+        color: '#d97706',
+        desc: '地缘政治、国际经贸协定与冲突、全球性科技/能源/公共安全要闻。',
+      },
+      {
+        id: 'china',
+        name: '中国新闻',
+        slug: 'china',
+        visibility: '私密',
+        mode: '热度驱动',
+        thresholds: '48h≥3信源 · 55/60/68',
+        color: '#dc2626',
+        desc: '国家级政策法规与宏观动向，并置官方口径与海外视角。',
+      },
+    ];
+
+    const EVENTS = [
+      {
+        id: 'E1',
+        title: '美国商务部收紧新一代 AI 算力芯片出口细则，新增云端算力租赁报告义务',
+        heatScore: 6.8,
+        sourceCount: 8,
+        trend: '上升', // 上升 | 新 | 平稳
+        firstSeen: '2026-12-01 21:10',
+        lastUpdated: '2026-12-02 07:40',
+        digestPreviousIssue: false,
+        hasNewProgress: true,
+        selections: [
+          { domainId: 'finance', score: 91, score1: 90, score2: 92, path: '逐条评分' },
+          { domainId: 'ai', score: 85, score1: 84, score2: 86, path: '逐条评分' },
+          { domainId: 'world', score: 82, score1: 81, score2: 83, path: '热度驱动' },
+        ],
+        representativeId: 'M1',
+        timeline: [
+          {
+            id: 'M1',
+            relation: '新进展',
+            time: '2026-12-02 07:40',
+            source: '美国商务部 BIS 公告',
+            tier: '一级·官方一手',
+            title: 'BIS 正式公布出口管制修订全文：云厂商需在 30 天内上报大额算力集群租户身份',
+            note: '代表资料 · 原文英文，提供完整豁免清单与生效日期（2027-01-15）',
+          },
+          {
+            id: 'T1-2',
+            relation: '同一次发生',
+            time: '2026-12-02 06:15',
+            source: 'Financial Times',
+            tier: '三级·媒体与个人',
+            title: 'US tightens cloud AI compute reporting rules targeting cross-border training runs',
+            note: '同一次发生已折叠聚合 · 补充欧洲云服务商合规成本测算',
+          },
+          {
+            id: 'T1-3',
+            relation: '首发背景',
+            time: '2026-12-01 21:10',
+            source: 'Reuters World',
+            tier: '三级·媒体与个人',
+            title: 'Washington prepares updated AI chip export threshold before year-end',
+            note: '事件首次触发 48h 热度窗口（第 1 个独立信源）',
+          },
+        ],
+      },
+      {
+        id: 'E2',
+        title: 'Anthropic 开源通用智能体沙箱协议，支持确定性回放与细粒度工具权限边界',
+        heatScore: 4.6,
+        sourceCount: 5,
+        trend: '新',
+        firstSeen: '2026-12-02 03:20',
+        lastUpdated: '2026-12-02 06:50',
+        digestPreviousIssue: false,
+        hasNewProgress: false,
+        selections: [
+          { domainId: 'ai', score: 88, score1: 87, score2: 89, path: '逐条评分' },
+        ],
+        representativeId: 'M2',
+        timeline: [
+          {
+            id: 'M2',
+            relation: '新进展',
+            time: '2026-12-02 06:50',
+            source: 'Anthropic Engineering Blog',
+            tier: '一级·官方一手',
+            title: 'Deterministic Replay & Capability Sandboxes for Production Agents',
+            note: '代表资料 · 附完整 Go / TypeScript 参考实现与基准数据',
+          },
+          {
+            id: 'T2-2',
+            relation: '同一次发生',
+            time: '2026-12-02 04:10',
+            source: 'Hacker News 热门',
+            tier: '三级·媒体与个人',
+            title: 'Show HN 讨论贴冲上首页第 1（412 赞 · 189 评论）',
+            note: '开发者重点讨论在低内存单机环境中的沙箱开销',
+          },
+        ],
+      },
+      {
+        id: 'E4',
+        title: '国务院印发设备更新与数据要素市场化三年行动方案，明确工业大模型专项补贴',
+        heatScore: 5.9,
+        sourceCount: 7,
+        trend: '上升',
+        firstSeen: '2026-12-01 18:00',
+        lastUpdated: '2026-12-02 07:15',
+        digestPreviousIssue: true,
+        hasNewProgress: true,
+        selections: [
+          { domainId: 'china', score: 86, score1: 85, score2: 87, path: '热度驱动' },
+          { domainId: 'ai', score: 78, score1: 77, score2: 79, path: '跨界触发' },
+        ],
+        representativeId: 'M4',
+        timeline: [
+          {
+            id: 'M4',
+            relation: '新进展',
+            time: '2026-12-02 07:15',
+            source: '中国政府网政策发布',
+            tier: '一级·官方一手',
+            title: '工信部与发改委联合发布配套实施细则：首批 12 个工业垂类数据集开放试点名单',
+            note: '官方口径 · 此前日报已报道，今日因实施细则出台作为新进展跟进',
+          },
+          {
+            id: 'T4-2',
+            relation: '同一次发生',
+            time: '2026-12-02 05:30',
+            source: '联合早报中国',
+            tier: '三级·媒体与个人',
+            title: '北京加码工业人工智能补贴，外资制造企业关注数据跨境合规门槛',
+            note: '海外视角 · 对比欧美工业数据法规差异',
+          },
+          {
+            id: 'T4-3',
+            relation: '首发背景',
+            time: '2026-12-01 18:00',
+            source: '新华社要闻',
+            tier: '一级·官方一手',
+            title: '国务院常务会议审议通过数据要素与设备更新三年行动总体框架',
+            note: '昨日 08:00 日报已收录首报',
+          },
+        ],
+      },
+      {
+        id: 'E3',
+        title: '欧盟正式通过数字基础设施韧性法案，强制披露海底光缆与主权云供应链风险',
+        heatScore: 5.1,
+        sourceCount: 6,
+        trend: '上升',
+        firstSeen: '2026-12-01 15:40',
+        lastUpdated: '2026-12-02 04:20',
+        digestPreviousIssue: false,
+        hasNewProgress: false,
+        selections: [
+          { domainId: 'world', score: 79, score1: 78, score2: 80, path: '热度驱动' },
+        ],
+        representativeId: 'M3',
+        timeline: [
+          {
+            id: 'M3',
+            relation: '新进展',
+            time: '2026-12-02 04:20',
+            source: 'BBC World News',
+            tier: '三级·媒体与个人',
+            title: 'EU adopts Digital Infrastructure Resilience Act after undersea cable scares',
+            note: '代表资料 · 48 小时内达到 6 家独立信源报道，自动达标后进入付费评分与写作',
+          },
+          {
+            id: 'T3-2',
+            relation: '同一次发生',
+            time: '2026-12-02 01:05',
+            source: 'The Guardian World',
+            tier: '三级·媒体与个人',
+            title: 'European telecoms face new redundancy mandates by 2028',
+            note: '同一次发生聚合报道',
+          },
+        ],
+      },
+      {
+        id: 'E5',
+        title: '美联储会议纪要释放放缓缩表信号，十年期美债收益率单日回落 14 个基点',
+        heatScore: 3.4,
+        sourceCount: 4,
+        trend: '平稳',
+        firstSeen: '2026-12-02 03:00',
+        lastUpdated: '2026-12-02 05:10',
+        digestPreviousIssue: false,
+        hasNewProgress: false,
+        selections: [
+          { domainId: 'finance', score: 84, score1: 83, score2: 85, path: '逐条评分' },
+        ],
+        representativeId: 'M5',
+        timeline: [
+          {
+            id: 'M5',
+            relation: '新进展',
+            time: '2026-12-02 05:10',
+            source: '美联储新闻发布',
+            tier: '一级·官方一手',
+            title: 'FOMC Minutes: Majority of officials favor tapering balance sheet runoff in Q1',
+            note: '代表资料 · 一级官方原文',
+          },
+        ],
+      },
+    ];
+
+    const MATERIALS = [
+      {
+        id: 'M1',
+        eventId: 'E1',
+        title: '美商务部公布 AI 算力出口修订全文：云厂商须在 30 天内上报跨国大额训练集群租户',
+        originalTitle: 'BIS Publishes Final Interim Rule on Advanced Compute Export & Cloud IaaS Reporting',
+        summary: '美国商务部工业与安全局（BIS）今日生效的新规首次将云端算力租赁纳入 KYC 申报范围，单笔超过 10^25 FLOPs 的海外训练任务需向监管方留档，并同步微调了互联带宽豁免上限。',
+        reason: '直接改变跨国 AI 训练集群的合规边界与云厂商基础设施资本开支节奏，同时对 AI 产业链与半导体资本市场构成一手硬约束。',
+        source: '美国商务部 BIS 公告',
+        tier: '一级·官方一手',
+        publishedAt: '2026-12-02 07:40',
+        url: 'https://www.bis.gov/press-releases/2026-12-02-compute-rule',
+        isForeign: true,
+        status: '精选',
+        manualLock: false,
+        prescreen: 'AI: PASS · 财经: PASS',
+        costUsd: 0.018,
+        selections: [
+          { domainId: 'finance', score: 91, score1: 90, score2: 92 },
+          { domainId: 'ai', score: 85, score1: 84, score2: 86 },
+          { domainId: 'world', score: 82, score1: 81, score2: 83 },
+        ],
+        originalExcerpt: 'The Bureau of Industry and Security (BIS) today issued an interim final rule updating export controls on advanced computing integrated circuits and introducing Know-Your-Customer (KYC) reporting requirements for U.S. Infrastructure-as-a-Service (IaaS) providers hosting large-scale AI training runs exceeding 10^25 FLOPs...',
+        translatedFull: [
+          '美国商务部工业与安全局（BIS）今日发布临时最终规则，更新先进计算集成电路的出口管制参数，并首次为美国基础设施即服务（IaaS）云厂商引入“了解你的客户（KYC）”报告义务。',
+          '根据细则，凡向受限实体或其境外关联方提供超过 10^25 FLOPs 规模训练集群租赁的云服务商，须在合约启动后 30 日内提交客户实体核验记录与集群物理位置摘要；规则同时将合规过渡期设定至 2027 年 1 月 15 日。',
+          '在硬件参数方面，新规取消了此前按单一封装面积豁免的过渡条款，改为以双向互联带宽与总算力密度联合判定，但对高校非商业开源基础研究保留了简化申报通道。',
+        ],
+      },
+      {
+        id: 'M2',
+        eventId: 'E2',
+        title: 'Anthropic 开源智能体确定性回放与能力沙箱协议，生产排障耗时降低 68%',
+        originalTitle: 'Deterministic Replay & Capability Sandboxes for Production Agents',
+        summary: 'Anthropic 工程团队正式开源 AgentSandbox 协议规范与轻量运行时，可将模型工具调用记录为可离线重放的确定性轨迹，并按最小权限限制文件与网络访问，无需重型容器编排。',
+        reason: '开源通用智能体工程基建的实质性发布，自带可直接复用的协议规范与轻量参考实现，对单机与小团队落地智能体具备高可用性。',
+        source: 'Anthropic Engineering Blog',
+        tier: '一级·官方一手',
+        publishedAt: '2026-12-02 06:50',
+        url: 'https://www.anthropic.com/engineering/deterministic-agent-sandboxes',
+        isForeign: true,
+        status: '精选',
+        manualLock: false,
+        prescreen: 'AI: PASS',
+        costUsd: 0.014,
+        selections: [
+          { domainId: 'ai', score: 88, score1: 87, score2: 89 },
+        ],
+        originalExcerpt: 'Running autonomous coding and research agents in production fails in ways that traditional APM tools cannot reproduce. Today we are releasing the open AgentSandbox specification with deterministic tool-call recording and capability-based filesystem/network guards...',
+        translatedFull: [
+          '在生产环境中运行自主编程与研究智能体时，传统应用性能监控工具很难复现非确定性的模型失败路径。今天我们开源 AgentSandbox 规范，提供确定性的工具调用录制与基于能力令牌的文件/网络边界控制。',
+          '架构核心是将每次工具请求与外部响应序列化为可验证的事件日志。开发者在本地回放时，无需再次调用真实大模型或外部 API，即可在毫秒级复现智能体决策分叉点，将生产排障平均耗时压缩 68%。',
+          '参考运行时采用极简零依赖设计，常驻内存占用低于 25MB，支持与任意兼容 OpenAI 接口的模型网关配合使用。',
+        ],
+      },
+      {
+        id: 'M4',
+        eventId: 'E4',
+        title: '工信部与发改委发布数据要素三年行动配套细则，首批 12 个工业垂类数据集启动开放试点',
+        originalTitle: '工信部与发改委发布数据要素三年行动配套细则，首批 12 个工业垂类数据集启动开放试点',
+        summary: '两部委今日印发三年行动配套实施细则，明确对接入国家工业数据空间并开源高质量垂类数据集的制造企业给予最高 30% 算力与标注补贴，首批覆盖装备制造、新能源电池与生物医药 12 个试点。',
+        reason: '国家级政策由框架进入可执行细则阶段，官方口径与海外媒体均密集聚焦，且直接影响国内工业大模型训练数据供给，跨界命中 AI 领域。',
+        source: '中国政府网政策发布',
+        tier: '一级·官方一手',
+        publishedAt: '2026-12-02 07:15',
+        url: 'https://www.gov.cn/zhengce/202612/industrial-data-pilot.htm',
+        isForeign: false,
+        status: '精选',
+        manualLock: false,
+        prescreen: '热度驱动达标（7 信源）→ 跨界触发 AI: PASS',
+        costUsd: 0.016,
+        selections: [
+          { domainId: 'china', score: 86, score1: 85, score2: 87 },
+          { domainId: 'ai', score: 78, score1: 77, score2: 79 },
+        ],
+        originalExcerpt: '为落实国务院设备更新与数据要素市场化配置三年行动方案，工业和信息化部、国家发展改革委联合印发配套实施细则，明确在 2026—2028 年间分批开放 12 个重点行业高质量工业数据集...',
+        translatedFull: null,
+      },
+      {
+        id: 'M3',
+        eventId: 'E3',
+        title: '欧盟正式通过数字基础设施韧性法案：2028 年前海底光缆与主权云须完成双链路冗余',
+        originalTitle: 'EU adopts Digital Infrastructure Resilience Act after undersea cable scares',
+        summary: '欧洲议会与理事会今日正式批准《数字基础设施韧性法案》，要求跨海光缆运营商及欧盟主权云核心节点在 2028 年前建立物理隔离的备份路由，并强制披露非欧盟关键部件供应链占比。',
+        reason: '48 小时内获 6 家独立国际信源连续报道，属于直接重塑欧洲通信与云基建投资流向的重大立法进展。',
+        source: 'BBC World News',
+        tier: '三级·媒体与个人',
+        publishedAt: '2026-12-02 04:20',
+        url: 'https://www.bbc.com/news/world-europe-eu-cable-act',
+        isForeign: true,
+        status: '精选',
+        manualLock: false,
+        prescreen: '热度驱动达标（6 信源）',
+        costUsd: 0.012,
+        selections: [
+          { domainId: 'world', score: 79, score1: 78, score2: 80 },
+        ],
+        originalExcerpt: 'European lawmakers have formally adopted the Digital Infrastructure Resilience Act, setting binding redundancy targets for undersea telecom cables and sovereign cloud operators following a series of Baltic and North Sea disruptions...',
+        translatedFull: [
+          '欧洲立法机构今日正式通过《数字基础设施韧性法案》，在经历波罗的海与北海多起海底光缆异常中断事件后，首次对跨境通信光缆与主权云运营商设定具法律约束力的冗余指标。',
+          '法案要求所有承载欧盟关键政务与金融流量的骨干节点在 2028 年底前具备物理隔离的替代路径，并设立 28 亿欧元联合修复船队与应急切换基金。',
+        ],
+      },
+      {
+        id: 'M5',
+        eventId: 'E5',
+        title: '美联储 FOMC 纪要：多数官员支持明年一季度放缓缩表节奏，美债长端收益率显著回落',
+        originalTitle: 'FOMC Minutes: Majority of officials favor tapering balance sheet runoff in Q1',
+        summary: '最新公开的美联储 11 月议息会议纪要显示，绝大多数票委认为准备金正接近“充裕”下沿，倾向在 2027 年一季度将国债月度缩减上限由 250 亿美元下调至 100 亿美元；消息公布后十年期美债收益率回落 14bp。',
+        reason: '央行一手货币流动性政策转向信号，附明确量化节奏区间，对全球资产定价与美元流动性具有直接基准意义。',
+        source: '美联储新闻发布',
+        tier: '一级·官方一手',
+        publishedAt: '2026-12-02 05:10',
+        url: 'https://www.federalreserve.gov/newsevents/pressreleases/fomc-minutes.htm',
+        isForeign: true,
+        status: '精选',
+        manualLock: false,
+        prescreen: '财经: PASS',
+        costUsd: 0.013,
+        selections: [
+          { domainId: 'finance', score: 84, score1: 83, score2: 85 },
+        ],
+        originalExcerpt: 'Participants noted that reserve balances had declined steadily over the past two quarters and judged that it would likely be appropriate to slow the pace of Treasury security runoff beginning in the first quarter...',
+        translatedFull: [
+          '与会官员指出，过去两个季度银行体系准备金余额持续稳步下降，多数票委判断从明年一季度起适度放缓国债缩表步伐是恰当的风险管理举措。',
+          '纪要强调，放缓缩表属于技术性流动性平滑操作，并不等同于改变利率路径的前瞻指引；后续降息节奏仍取决于核心服务业通胀与就业数据的连续回落。',
+        ],
+      },
+      {
+        id: 'M6',
+        eventId: null,
+        title: '实测：SQLite FTS5 加本地定长浮点向量在 2GB 内存 VPS 上支撑百万级资料检索延迟低于 18ms',
+        originalTitle: 'Benchmarking SQLite FTS5 + Brute-Force 14-Day Vector Recall on a 2GB VPS',
+        summary: 'Simon Willison 发布了面向单机聚合服务的 SQLite 压测实录：在 WAL 模式下只对近 14 天向量做线性余弦比对并搭配 FTS5 索引，单 Go 进程常驻内存稳定在 140MB，P99 检索延迟 17.4ms。',
+        reason: '含完整可复现基准脚本与内存画像，直接验证轻量单进程信息架构的性能边界；站主已人工修正上调评分并锁定。',
+        source: 'Simon Willison Blog',
+        tier: '三级·媒体与个人',
+        publishedAt: '2026-12-02 02:35',
+        url: 'https://simonwillison.net/2026/Dec/2/sqlite-fts5-vector-bench/',
+        isForeign: true,
+        status: '精选',
+        manualLock: true,
+        manualNote: '站主人工修正：原均值 77 → 锁定为 81（极契合本平台架构参考）',
+        prescreen: 'AI: PASS',
+        costUsd: 0.011,
+        selections: [
+          { domainId: 'ai', score: 81, score1: 76, score2: 78 },
+        ],
+        originalExcerpt: 'People routinely reach for PostgreSQL plus pgvector and Redis for personal aggregators, burning 600MB before serving a single request. I benchmarked a single-file SQLite WAL database with FTS5 and 1024-dim float32 blobs scoped to a 14-day sliding window...',
+        translatedFull: [
+          '许多开发者在构建个人聚合器时习惯直接上 PostgreSQL、pgvector 和 Redis，结果还没接到第一个请求就先吃掉 600MB 内存。我针对单文件 SQLite（WAL 模式）配合 FTS5 与近 14 天滑动窗口的 1024 维向量数组做了系统压测。',
+          '在 2 核 2GB 内存的普通云主机上，面对 12 万条历史文档和 4800 个近 14 天活跃事件向量，纯 Go 进程内暴力余弦检索仅耗时 4.2 毫秒，叠加 FTS5 中文分词搜索后 P99 延迟稳定在 17.4 毫秒，进程常驻内存仅 140MB。',
+        ],
+      },
+      {
+        id: 'M7',
+        eventId: null,
+        title: '台积电 2nm 首批产能分配细节曝光：AI 加速卡与旗舰移动芯片客户锁定 2027 上半年 85% 配额',
+        originalTitle: 'TSMC 2nm initial capacity allocation tilts heavily toward AI accelerators',
+        summary: '产业链最新调研显示，台积电新竹与高雄厂 2nm 节点良率已跨越 72% 商业门槛，首批晶圆报价较 3nm 上浮约 18%，AI 加速卡客户占比首次超过四成。',
+        reason: '含具体良率、报价涨幅与产能配比硬数据，反映先进制程资本周期与 AI 硬件毛利结构变化。',
+        source: 'Financial Times',
+        tier: '三级·媒体与个人',
+        publishedAt: '2026-12-01 23:10',
+        url: 'https://www.ft.com/content/tsmc-2nm-allocation',
+        isForeign: true,
+        status: '精选',
+        manualLock: false,
+        prescreen: '财经: PASS · AI: BLOCK',
+        costUsd: 0.012,
+        selections: [
+          { domainId: 'finance', score: 79, score1: 78, score2: 80 },
+        ],
+        originalExcerpt: 'TSMC has crossed the 72% commercial yield threshold on its N2 node ahead of volume ramp, with AI accelerator designers securing over 40% of first-half 2027 wafer starts...',
+        translatedFull: [
+          '台积电在 2nm（N2）节点量产爬坡前已跨越 72% 的商业良率门槛，AI 加速卡芯片设计厂商锁定了 2027 年上半年超过 40% 的首批晶圆投片配额。',
+          '多位供应链人士证实，受全环绕栅极（GAA）工艺复杂度与背面供电备选模块推动，首批 2nm 晶圆代工单价较 3nm 上调约 18%。',
+        ],
+      },
+      {
+        id: 'M8',
+        eventId: null,
+        title: '某效率应用发布 2.1 例行版本，新增三套配色主题与快捷导出图标',
+        originalTitle: 'Notion-like NoteApp 2.1 ships three new pastel themes',
+        summary: '（未入选资料：预筛通过但两次独立评分均值 52 分，低于 AI 三级信源 76 分门槛，不进入精选与日报。）',
+        reason: '例行小版本更新，无能力边界变化。',
+        source: 'TechCrunch AI',
+        tier: '三级·媒体与个人',
+        publishedAt: '2026-12-02 01:20',
+        url: 'https://techcrunch.com/example-noteapp-2-1',
+        isForeign: true,
+        status: '未入选',
+        manualLock: false,
+        prescreen: 'AI: PASS（均分 52 < 76）',
+        costUsd: 0.004,
+        selections: [],
+        attachedDomains: ['ai'],
+        originalExcerpt: 'Routine minor release adding three pastel UI themes.',
+        translatedFull: null,
+      },
+      {
+        id: 'M9',
+        eventId: null,
+        title: 'Weekly Venture Capital Digest #412 (采集超 72 小时未处理 · 已标记为过期资料)',
+        originalTitle: 'Weekly Venture Capital Digest #412',
+        summary: '该资料采集后超过 72 小时仍未处理，已自动标记为过期资料：保留原标题与链接供浏览，永远不会花钱处理，也不会进入精选与日报。',
+        reason: '过期资料规则生效（> 72h）。',
+        source: 'MarketWatch Top Stories',
+        tier: '三级·媒体与个人',
+        publishedAt: '2026-11-28 19:05',
+        url: 'https://marketwatch.com/example-vc-412',
+        isForeign: true,
+        status: '过期资料',
+        manualLock: false,
+        prescreen: '跳过（已过期）',
+        costUsd: 0,
+        selections: [],
+        attachedDomains: ['finance'],
+        originalExcerpt: '',
+        translatedFull: null,
+      },
+    ];
+
+    // =========================================================================
+    // 2. PROTOTYPE STATE (In-memory, reactive, synced to ?variant=)
+    // =========================================================================
+    function getInitialVariant() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const v = (params.get('variant') || '').toUpperCase();
+        if (['A', 'B', 'C', 'D'].includes(v)) return v;
+      } catch (_) {}
+      return 'A';
+    }
+
+    function detectInitialTheme() {
+      try {
+        if (document.documentElement.classList.contains('dark')) return 'dark';
+      } catch (_) {}
+      return 'light';
+    }
+
+    const state = {
+      variant: getInitialVariant(),       // A | B | C | D
+      role: '站主',                        // 站主 | 访客
+      theme: detectInitialTheme(),        // light | dark
+      view: 'home',                       // home | digest | domain | search | all | detail
+      activeDomain: 'ai',                 // domain id when view === 'domain'
+      selectedMaterialId: 'M1',           // active material for split-pane / modal / sheet / detail
+      detailOpen: false,                  // used by A (full page), C (sheet), D (modal)
+      detailTab: 'article',               // article | event (in D modal or detail view)
+      timelineOrder: 'desc',              // desc (最新在前) | asc (最早在前)
+      pulseFilter: 'all',                 // all | ai | finance | world | china (in C)
+      expandedEvents: { E1: true, E4: false },
+      searchQuery: '',
+      budgetUsed: 11.42,
+      budgetLimit: 20.00,
+      budgetTripped: false,
+      translatedIds: {},                  // { M1: 'done' | 'loading' }
+      translateError: null,
+      stateDrawerOpen: false,
+      wireNotice: null,
+    };
+
+    // =========================================================================
+    // 3. VISIBILITY & DOMAIN BUSINESS RULES (Real yao-hot invariants!)
+    // =========================================================================
+    function getVisibleDomains() {
+      return state.role === '站主'
+        ? DOMAINS
+        : DOMAINS.filter(d => d.visibility === '公开');
+    }
+
+    function isDomainVisible(domainId) {
+      if (state.role === '站主') return true;
+      const d = DOMAINS.find(x => x.id === domainId);
+      return d && d.visibility === '公开';
+    }
+
+    function getVisibleSelections(item) {
+      return (item.selections || []).filter(s => isDomainVisible(s.domainId));
+    }
+
+    function getVisibleMaterials({ includeAll = false } = {}) {
+      return MATERIALS.filter(m => {
+        if (!includeAll && m.status !== '精选') return false;
+        const visSel = getVisibleSelections(m);
+        if (visSel.length > 0) return true;
+        if (includeAll && m.attachedDomains) {
+          return m.attachedDomains.some(dId => isDomainVisible(dId));
+        }
+        return false;
+      });
+    }
+
+    function getVisibleEvents() {
+      return EVENTS
+        .map(ev => {
+          const visSel = ev.selections.filter(s => isDomainVisible(s.domainId));
+          if (visSel.length === 0) return null;
+          const topSel = [...visSel].sort((a, b) => b.score - a.score)[0];
+          return { ...ev, visibleSelections: visSel, topSelection: topSel };
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.heatScore - a.heatScore);
+    }
+
+    // Core Issue #8 Rule: Daily Digest Deduplication per Role!
+    // Each event appears AT MOST ONCE in a digest, placed in its highest-scoring VISIBLE domain.
+    function buildDailyDigestColumns() {
+      const visibleDomains = getVisibleDomains();
+      const columns = visibleDomains.map(d => ({ domain: d, items: [] }));
+      const colMap = Object.fromEntries(columns.map(c => [c.domain.id, c]));
+
+      const usedEvents = new Set();
+      const visibleMaterials = getVisibleMaterials();
+
+      for (const mat of visibleMaterials) {
+        if (mat.eventId && usedEvents.has(mat.eventId)) continue;
+        const visSel = getVisibleSelections(mat);
+        if (visSel.length === 0) continue;
+        // Pick highest score within visible domains
+        const best = [...visSel].sort((a, b) => b.score - a.score)[0];
+        const ev = mat.eventId ? EVENTS.find(e => e.id === mat.eventId) : null;
+        if (mat.eventId) usedEvents.add(mat.eventId);
+
+        // Check if this item was re-routed in guest view vs owner view
+        const allBest = [...mat.selections].sort((a, b) => b.score - a.score)[0];
+        const reroutedFromPrivate = state.role === '访客' && allBest.domainId !== best.domainId;
+
+        if (colMap[best.domainId]) {
+          colMap[best.domainId].items.push({
+            material: mat,
+            event: ev,
+            score: best.score,
+            isFollowUp: ev ? (ev.digestPreviousIssue && ev.hasNewProgress) : false,
+            reroutedFromPrivate,
+          });
+        }
+      }
+      return columns;
+    }
+
+    function getDomainById(id) {
+      return DOMAINS.find(d => d.id === id);
+    }
+
+    function getMaterialById(id) {
+      return MATERIALS.find(m => m.id === id);
+    }
+
+    function getEventById(id) {
+      return EVENTS.find(e => e.id === id);
+    }
+
+    function ensureValidSelection() {
+      const visibleDoms = getVisibleDomains();
+      if (!visibleDoms.some(d => d.id === state.activeDomain)) {
+        state.activeDomain = visibleDoms[0].id;
+      }
+      if (state.pulseFilter !== 'all' && !isDomainVisible(state.pulseFilter)) {
+        state.pulseFilter = 'all';
+      }
+      const visMats = getVisibleMaterials({ includeAll: true });
+      if (!visMats.some(m => m.id === state.selectedMaterialId)) {
+        state.selectedMaterialId = visMats[0] ? visMats[0].id : null;
+        if (state.view === 'detail') state.view = 'home';
+        state.detailOpen = false;
+      }
+    }
+
+    // =========================================================================
+    // 4. ACTIONS & KEYBOARD SHORTCUTS
+    // =========================================================================
+    function syncUrlParam() {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('variant', state.variant);
+        window.history.replaceState(null, '', url.toString());
+      } catch (_) {
+        // Sandboxed iframe environments may disallow replaceState; ignore gracefully.
+      }
+    }
+
+    function setVariant(key) {
+      if (!['A', 'B', 'C', 'D'].includes(key)) return;
+      state.variant = key;
+      state.translateError = null;
+      // Normalize detail state cleanly when switching structural paradigms
+      if (key === 'B' && state.view === 'detail') {
+        state.view = 'home';
+        state.detailOpen = false;
+      }
+      syncUrlParam();
+      render();
+    }
+
+    function cycleVariant(delta) {
+      const idx = VARIANTS.findIndex(v => v.key === state.variant);
+      const next = VARIANTS[(idx + delta + VARIANTS.length) % VARIANTS.length];
+      setVariant(next.key);
+    }
+
+    function toggleRole() {
+      state.role = state.role === '站主' ? '访客' : '站主';
+      state.translateError = null;
+      ensureValidSelection();
+      render();
+    }
+
+    function toggleTheme() {
+      state.theme = state.theme === 'light' ? 'dark' : 'light';
+      render();
+    }
+
+    function toggleBudgetTripped() {
+      state.budgetTripped = !state.budgetTripped;
+      state.translateError = null;
+      render();
+    }
+
+    function toggleStateDrawer(force) {
+      state.stateDrawerOpen = typeof force === 'boolean' ? force : !state.stateDrawerOpen;
+      render();
+    }
+
+    function resetPrototypeState() {
+      state.translatedIds = {};
+      state.translateError = null;
+      state.budgetTripped = false;
+      state.budgetUsed = 11.42;
+      state.searchQuery = '';
+      state.pulseFilter = 'all';
+      render();
+    }
+
+    function setView(view, domainId) {
+      state.view = view;
+      if (domainId) state.activeDomain = domainId;
+      state.detailOpen = false;
+      state.translateError = null;
+      render();
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+
+    function openMaterial(materialId, initialTab = 'article') {
+      state.selectedMaterialId = materialId;
+      state.detailTab = initialTab;
+      state.translateError = null;
+      if (state.variant === 'A') {
+        state.view = 'detail';
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      } else if (state.variant === 'B') {
+        state.detailOpen = true; // Used on narrow screens for back-navigation
+      } else {
+        state.detailOpen = true; // C uses slide-over sheet, D uses focus modal
+      }
+      render();
+    }
+
+    function closeDetail() {
+      state.detailOpen = false;
+      if (state.variant === 'A' && state.view === 'detail') {
+        state.view = 'home';
+      }
+      render();
+    }
+
+    function setDetailTab(tab) {
+      state.detailTab = tab;
+      render();
+    }
+
+    function toggleTimelineOrder() {
+      state.timelineOrder = state.timelineOrder === 'desc' ? 'asc' : 'desc';
+      render();
+    }
+
+    function setPulseFilter(f) {
+      state.pulseFilter = f;
+      render();
+    }
+
+    function toggleEventExpand(eventId) {
+      state.expandedEvents[eventId] = !state.expandedEvents[eventId];
+      render();
+    }
+
+    function setSearchQuery(q) {
+      state.searchQuery = q;
+      if (state.view !== 'search' && q.trim().length > 0) {
+        state.view = 'search';
+      }
+      render();
+      // Restore input focus nicely
+      const input = document.getElementById('global-search-input');
+      if (input) {
+        input.focus();
+        input.setSelectionRange(q.length, q.length);
+      }
+    }
+
+    function triggerTranslation(materialId) {
+      const m = getMaterialById(materialId);
+      if (!m || !m.isForeign) return;
+      state.translateError = null;
+      if (state.translatedIds[materialId] === 'done') return;
+
+      if (m.status !== '精选') {
+        state.translateError = '按需全文翻译仅允许「精选」或达标热门事件资料触发，防止滥用。';
+        render();
+        return;
+      }
+      if (state.budgetTripped || state.budgetUsed >= state.budgetLimit) {
+        state.translateError = '当前处于「预算熔断」状态：已暂停一切付费翻译调用。请等待下月北京时间 1 日 00:00 自动恢复，或由站主在后台上调月度预算上限。';
+        render();
+        return;
+      }
+
+      state.translatedIds[materialId] = 'loading';
+      render();
+      setTimeout(() => {
+        state.translatedIds[materialId] = 'done';
+        state.budgetUsed = Number((state.budgetUsed + 0.02).toFixed(2));
+        render();
+      }, 380);
+    }
+
+    // Keyboard shortcuts: Left/Right switches variant (ignoring form inputs)
+    window.addEventListener('keydown', (e) => {
+      const tag = (e.target && e.target.tagName || '').toLowerCase();
+      const editable = e.target && e.target.isContentEditable;
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || editable) return;
+
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        cycleVariant(-1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        cycleVariant(1);
+      } else if (e.key === 'Escape' && state.detailOpen) {
+        closeDetail();
+      } else if (state.variant === 'B' && (e.key === 'j' || e.key === 'k')) {
+        const list = getVisibleMaterials({ includeAll: state.view === 'all' });
+        if (!list.length) return;
+        const idx = list.findIndex(m => m.id === state.selectedMaterialId);
+        const nextIdx = e.key === 'j'
+          ? Math.min(list.length - 1, idx + 1)
+          : Math.max(0, idx - 1);
+        state.selectedMaterialId = list[nextIdx].id;
+        render();
+      }
+    });
+
+    // =========================================================================
+    // 5. SHARED SMALL PRIMITIVES (Icons, Badges, Translation & Timeline Blocks)
+    // =========================================================================
+    function esc(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function renderDomainBadges(selections, compact = false) {
+      return selections.map(s => {
+        const d = getDomainById(s.domainId);
+        if (!d) return '';
+        const privIcon = d.visibility === '私密' ? '🔒' : '';
+        return `<span class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium"
+          style="background: ${d.color}18; color: ${d.color}; border: 1px solid ${d.color}33;">
+          ${privIcon}${esc(d.name)}${compact ? '' : ` <span class="font-mono-num font-semibold">${s.score}</span>`}
+        </span>`;
+      }).join('');
+    }
+
+    function renderHeatBadge(ev) {
+      if (!ev) return '';
+      const trendHtml = ev.trend === '上升'
+        ? '<span class="font-semibold">↑ 上升</span>'
+        : ev.trend === '新'
+          ? '<span class="font-semibold">★ 新</span>'
+          : '<span>平稳</span>';
+      return `<span class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-mono-num"
+        style="background: var(--p-hot-soft); color: var(--p-hot);">
+        🔥 ${ev.sourceCount} 信源 · ${trendHtml}
+      </span>`;
+    }
+
+    function renderTierBadge(tier) {
+      const isT1 = tier.startsWith('一级');
+      return `<span class="inline-flex items-center rounded px-1.5 py-0.5 text-xs"
+        style="background: ${isT1 ? 'var(--p-green-soft)' : 'var(--p-surface-subtle)'}; color: ${isT1 ? 'var(--p-green)' : 'var(--p-ink-muted)'};">
+        ${esc(tier)}
+      </span>`;
+    }
+
+    function renderTimelineBlock(ev) {
+      if (!ev) return '';
+      const rows = [...ev.timeline];
+      if (state.timelineOrder === 'asc') rows.reverse();
+      return `
+        <div class="mt-5 pt-4 border-t border-line">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div class="flex items-center gap-2">
+              <span class="text-xs font-semibold uppercase tracking-wider text-muted">所属全站事件 · 报道时间线</span>
+              ${renderHeatBadge(ev)}
+            </div>
+            <button onclick="toggleTimelineOrder()" class="text-xs px-2.5 py-1 rounded-lg border border-line bg-subtle text-secondary hover-row cursor-pointer">
+              排序：${state.timelineOrder === 'desc' ? '最新在前 ↓' : '最早在前 ↑'}
+            </button>
+          </div>
+          <div class="space-y-3 pl-3 border-l-2 border-line">
+            ${rows.map(node => `
+              <div class="relative pl-3">
+                <span class="absolute -left-[19px] top-1.5 w-2.5 h-2.5 rounded-full border-2"
+                  style="background: ${node.relation === '新进展' ? 'var(--p-accent)' : 'var(--p-surface)'}; border-color: ${node.relation === '新进展' ? 'var(--p-accent)' : 'var(--p-border-strong)'};"></span>
+                <div class="flex flex-wrap items-center gap-2 text-xs text-muted mb-0.5">
+                  <span class="font-mono-num">${esc(node.time)}</span>
+                  <span class="px-1.5 py-0.5 rounded font-medium"
+                    style="background: ${node.relation === '新进展' ? 'var(--p-accent-soft)' : 'var(--p-surface-subtle)'}; color: ${node.relation === '新进展' ? 'var(--p-accent)' : 'var(--p-ink-muted)'};">
+                    ${esc(node.relation)}
+                  </span>
+                  <span class="font-medium text-secondary">${esc(node.source)}</span>
+                  ${renderTierBadge(node.tier)}
+                </div>
+                <div class="text-sm font-medium text-ink leading-snug">${esc(node.title)}</div>
+                <div class="text-xs text-muted mt-0.5">${esc(node.note)}</div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderTranslationSection(mat) {
+      if (!mat.isForeign) {
+        return `
+          <div class="mt-4 rounded-xl p-3.5 border border-line bg-subtle text-xs text-secondary leading-relaxed">
+            <div class="font-semibold text-ink mb-1">中文原文节选</div>
+            ${esc(mat.originalExcerpt)}
+          </div>
+        `;
+      }
+      const trStatus = state.translatedIds[mat.id];
+      return `
+        <div class="mt-4 rounded-xl p-3.5 border border-line bg-subtle space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="text-xs font-semibold text-ink">外文原文 · 按需中文全文翻译</div>
+            ${trStatus === 'done'
+              ? `<span class="text-xs px-2 py-0.5 rounded-full font-medium" style="background: var(--p-green-soft); color: var(--p-green);">⚡ 已命中 SQLite 缓存 · 本次 $0.00</span>`
+              : trStatus === 'loading'
+                ? `<span class="text-xs px-2.5 py-1 rounded-lg font-medium" style="background: var(--p-accent-soft); color: var(--p-accent);">正在调用翻译模型并写入缓存…</span>`
+                : `<button onclick="triggerTranslation('${mat.id}')" class="text-xs px-3 py-1.5 rounded-lg font-medium cursor-pointer transition hover:opacity-90"
+                     style="background: var(--p-accent); color: #ffffff;">
+                     查看全文翻译（首次按需调用）
+                   </button>`
+            }
+          </div>
+          ${state.translateError ? `
+            <div class="text-xs rounded-lg p-2.5 border" style="background: var(--p-amber-soft); color: var(--p-amber); border-color: var(--p-amber);">
+              ⚠ ${esc(state.translateError)}
+            </div>
+          ` : ''}
+          ${trStatus === 'done' && mat.translatedFull ? `
+            <div class="space-y-2 text-sm text-ink leading-relaxed pt-1 border-t border-line">
+              ${mat.translatedFull.map(p => `<p class="m-0">${esc(p)}</p>`).join('')}
+            </div>
+          ` : `
+            <div class="text-xs text-muted leading-relaxed italic">
+              "${esc(mat.originalExcerpt || mat.originalTitle)}"
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function renderMaterialDetailBody(mat) {
+      if (!mat) return `<div class="p-8 text-center text-sm text-muted">请选择一条资料查看详情</div>`;
+      const visSel = getVisibleSelections(mat);
+      const ev = mat.eventId ? getEventById(mat.eventId) : null;
+      return `
+        <div class="space-y-4">
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            ${renderDomainBadges(visSel)}
+            ${renderTierBadge(mat.tier)}
+            ${mat.manualLock ? `<span class="px-2 py-0.5 rounded font-medium" style="background: var(--p-purple-soft); color: var(--p-purple);">🔒 站主人工修正锁定</span>` : ''}
+            ${mat.status !== '精选' ? `<span class="px-2 py-0.5 rounded bg-subtle text-muted">${esc(mat.status)}</span>` : ''}
+          </div>
+
+          <h2 class="text-lg sm:text-xl font-bold text-ink leading-snug m-0 ${state.variant === 'A' ? 'font-editorial text-2xl' : ''}">
+            ${esc(mat.title)}
+          </h2>
+
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
+            <span class="font-medium text-secondary">${esc(mat.source)}</span>
+            <span>·</span>
+            <span class="font-mono-num">${esc(mat.publishedAt)} (UTC+8)</span>
+            <span>·</span>
+            <a href="#original" onclick="event.preventDefault()" class="underline" style="color: var(--p-accent);">查看原文出处 ↗</a>
+          </div>
+
+          <!-- Answer-first summary -->
+          <div class="rounded-xl p-4 border border-line bg-surface">
+            <div class="text-xs font-semibold uppercase tracking-wider text-muted mb-1.5">答案前置摘要</div>
+            <p class="text-sm text-ink leading-relaxed m-0">${esc(mat.summary)}</p>
+          </div>
+
+          <!-- Selection Reason -->
+          <div class="rounded-xl p-3.5 border border-line bg-subtle">
+            <div class="text-xs font-semibold text-secondary mb-1">入选理由</div>
+            <p class="text-xs sm:text-sm text-secondary leading-relaxed m-0">${esc(mat.reason)}</p>
+          </div>
+
+          ${state.role === '站主' ? `
+            <div class="rounded-xl p-3 border border-dashed border-strong text-xs space-y-1.5">
+              <div class="flex items-center justify-between">
+                <span class="font-semibold text-ink">站主诊断信息（访客不可见）</span>
+                <span class="font-mono-num text-muted">调用花费 \$${mat.costUsd.toFixed(3)}</span>
+              </div>
+              <div class="text-muted">预筛与路径：${esc(mat.prescreen)}</div>
+              ${visSel.length ? `<div class="text-muted font-mono-num">两次独立评分：${visSel.map(s => `${getDomainById(s.domainId).name} (${s.score1}+${s.score2})/2=${s.score}`).join(' · ')}</div>` : ''}
+              ${mat.manualLock ? `<div style="color: var(--p-purple);">${esc(mat.manualNote)}</div>` : ''}
+            </div>
+          ` : ''}
+
+          ${renderTranslationSection(mat)}
+          ${renderTimelineBlock(ev)}
+        </div>
+      `;
+    }
+
+    function renderSearchResults() {
+      const q = state.searchQuery.trim().toLowerCase();
+      const pool = getVisibleMaterials({ includeAll: true });
+      const hits = q
+        ? pool.filter(m =>
+            m.title.toLowerCase().includes(q) ||
+            m.originalTitle.toLowerCase().includes(q) ||
+            m.summary.toLowerCase().includes(q) ||
+            m.source.toLowerCase().includes(q)
+          )
+        : pool;
+
+      return { q, hits };
+    }
+
+    // =========================================================================
+    // 6. VARIANT A: 「编辑部大报 · Editorial Broadsheet」
+    //    No sidebar. Centered masthead, hairline rules, asymmetric broadsheet front page,
+    //    2-column print-style reading stream, full single-column reading view.
+    // =========================================================================
+    function renderVariantA() {
+      const visDomains = getVisibleDomains();
+      const visMaterials = getVisibleMaterials();
+      const visEvents = getVisibleEvents();
+      const heroEvent = visEvents[0];
+      const heroMat = heroEvent ? getMaterialById(heroEvent.representativeId) : visMaterials[0];
+      const restMaterials = visMaterials.filter(m => !heroMat || m.id !== heroMat.id);
+
+      let mainHtml = '';
+      if (state.view === 'detail') {
+        const mat = getMaterialById(state.selectedMaterialId);
+        mainHtml = `
+          <div class="max-w-2xl mx-auto py-6">
+            <button onclick="setView('home')" class="text-xs text-muted hover:text-ink mb-5 inline-flex items-center gap-1 cursor-pointer">
+              ← 返回版面
+            </button>
+            ${renderMaterialDetailBody(mat)}
+          </div>
+        `;
+      } else if (state.view === 'digest') {
+        const cols = buildDailyDigestColumns();
+        mainHtml = `
+          <section class="py-6 space-y-6">
+            <div class="flex flex-wrap items-end justify-between gap-3 pb-3 border-b border-strong">
+              <div>
+                <div class="text-xs tracking-widest uppercase" style="color: var(--p-editorial-accent);">DAILY EDITION · 北京时间 08:00 纯规则出刊</div>
+                <h2 class="font-editorial text-2xl sm:text-3xl font-bold mt-1 m-0">2026 年 12 月 2 日 · 晨报</h2>
+              </div>
+              <div class="text-xs text-muted">
+                ${state.role === '站主'
+                  ? '站主完整版（覆盖公开 + 私密领域 · 同事件按最高分单次落栏）'
+                  : '访客公开版（仅在公开领域内重排落栏 · 私密领域零泄露）'}
+              </div>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-8">
+              ${cols.map(col => `
+                <div class="space-y-4">
+                  <div class="flex items-center justify-between pb-1.5 border-b-2" style="border-color: var(--p-ink);">
+                    <h3 class="font-editorial text-lg font-bold m-0 flex items-center gap-2">
+                      ${col.domain.visibility === '私密' ? '🔒' : ''}${esc(col.domain.name)}
+                    </h3>
+                    <span class="text-xs text-muted">${esc(col.domain.mode)} · ${col.items.length} 条</span>
+                  </div>
+                  ${col.items.length === 0
+                    ? `<p class="text-xs text-muted italic">本周期无新增入选要闻。</p>`
+                    : col.items.map(entry => `
+                      <article onclick="openMaterial('${entry.material.id}')" class="pb-4 border-b border-line cursor-pointer group">
+                        <div class="flex flex-wrap items-center gap-2 text-xs text-muted mb-1">
+                          <span class="font-mono-num font-bold" style="color: var(--p-editorial-accent);">${entry.score} 分</span>
+                          <span>· ${esc(entry.material.source)}</span>
+                          ${entry.isFollowUp ? `<span class="px-1.5 py-0.5 rounded text-[11px]" style="background: var(--p-accent-soft); color: var(--p-accent);">新进展跟进</span>` : ''}
+                          ${entry.reroutedFromPrivate ? `<span class="px-1.5 py-0.5 rounded text-[11px]" style="background: var(--p-green-soft); color: var(--p-green);">访客版公开落栏</span>` : ''}
+                        </div>
+                        <h4 class="font-editorial text-base font-bold text-ink group-hover:underline leading-snug m-0">${esc(entry.material.title)}</h4>
+                        <p class="text-xs text-secondary leading-relaxed mt-1.5 m-0">${esc(entry.material.summary)}</p>
+                      </article>
+                    `).join('')
+                  }
+                </div>
+              `).join('')}
+            </div>
+          </section>
+        `;
+      } else if (state.view === 'domain') {
+        const dom = getDomainById(state.activeDomain);
+        const domMats = visMaterials.filter(m => m.selections.some(s => s.domainId === dom.id));
+        mainHtml = `
+          <section class="py-6 space-y-5">
+            <div class="pb-3 border-b border-strong flex flex-wrap items-end justify-between gap-2">
+              <div>
+                <div class="text-xs text-muted">${esc(dom.mode)} · 门槛 ${esc(dom.thresholds)} · ${esc(dom.visibility)}</div>
+                <h2 class="font-editorial text-2xl sm:text-3xl font-bold mt-1 m-0">${dom.visibility === '私密' ? '🔒 ' : ''}${esc(dom.name)} 专版</h2>
+                <p class="text-xs text-secondary mt-1 m-0">${esc(dom.desc)}</p>
+              </div>
+              <span class="text-xs text-muted">独立关注领域页（不做跨领域去重）</span>
+            </div>
+            <div class="divide-y divide-[var(--p-border)]">
+              ${domMats.map(m => {
+                const sel = m.selections.find(s => s.domainId === dom.id);
+                const ev = m.eventId ? getEventById(m.eventId) : null;
+                return `
+                  <article onclick="openMaterial('${m.id}')" class="py-4 cursor-pointer group grid grid-cols-1 md:grid-cols-12 gap-3">
+                    <div class="md:col-span-2 flex md:flex-col gap-2 text-xs text-muted font-mono-num">
+                      <span class="text-lg font-bold" style="color: var(--p-editorial-accent);">${sel.score}</span>
+                      <span>${esc(m.publishedAt.slice(5))}</span>
+                    </div>
+                    <div class="md:col-span-10 space-y-1.5">
+                      <div class="flex flex-wrap items-center gap-2 text-xs text-muted">
+                        <span class="font-medium text-secondary">${esc(m.source)}</span>
+                        ${renderTierBadge(m.tier)}
+                        ${ev ? renderHeatBadge(ev) : ''}
+                      </div>
+                      <h3 class="font-editorial text-lg font-bold text-ink group-hover:underline m-0">${esc(m.title)}</h3>
+                      <p class="text-sm text-secondary leading-relaxed m-0">${esc(m.summary)}</p>
+                    </div>
+                  </article>
+                `;
+              }).join('')}
+            </div>
+          </section>
+        `;
+      } else if (state.view === 'search' || state.view === 'all') {
+        const isSearch = state.view === 'search';
+        const { hits } = isSearch ? renderSearchResults() : { hits: getVisibleMaterials({ includeAll: true }) };
+        mainHtml = `
+          <section class="py-6 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-strong">
+              <h2 class="font-editorial text-2xl font-bold m-0">${isSearch ? '全站 FTS5 检索' : '全部资料库（含未入选与过期资料）'}</h2>
+              <input id="global-search-input" type="search" value="${esc(state.searchQuery)}"
+                oninput="setSearchQuery(this.value)" placeholder="检索标题、摘要、信源…"
+                class="px-3 py-1.5 text-xs rounded border border-strong bg-surface text-ink w-full sm:w-64" />
+            </div>
+            <div class="divide-y divide-[var(--p-border)]">
+              ${hits.map(m => `
+                <article onclick="openMaterial('${m.id}')" class="py-3.5 cursor-pointer group flex flex-col sm:flex-row sm:items-baseline justify-between gap-2">
+                  <div class="space-y-1 min-w-0">
+                    <div class="flex flex-wrap items-center gap-2 text-xs">
+                      ${renderDomainBadges(getVisibleSelections(m))}
+                      ${m.status !== '精选' ? `<span class="px-1.5 py-0.5 rounded bg-subtle text-muted">${esc(m.status)}</span>` : ''}
+                      <span class="text-muted">${esc(m.source)}</span>
+                    </div>
+                    <h3 class="font-editorial text-base font-bold text-ink group-hover:underline m-0">${esc(m.title)}</h3>
+                  </div>
+                  <span class="text-xs font-mono-num text-muted shrink-0">${esc(m.publishedAt)}</span>
+                </article>
+              `).join('')}
+            </div>
+          </section>
+        `;
+      } else {
+        // HOME: Classic Editorial Broadsheet Front Page
+        mainHtml = `
+          <!-- Front Page Asymmetric Hero (7 cols Lead Story + 5 cols Hot Radar) -->
+          <section class="grid grid-cols-1 lg:grid-cols-12 gap-8 py-6 border-b border-strong">
+            <!-- Lead Story -->
+            <div class="lg:col-span-7 lg:pr-8 lg:border-r border-line">
+              ${heroMat ? `
+                <div class="flex flex-wrap items-center gap-2 text-xs mb-2.5">
+                  <span class="font-bold tracking-widest uppercase" style="color: var(--p-editorial-accent);">头版头条</span>
+                  <span class="text-muted">·</span>
+                  ${renderDomainBadges(getVisibleSelections(heroMat))}
+                  ${heroEvent ? renderHeatBadge(heroEvent) : ''}
+                </div>
+                <h1 onclick="openMaterial('${heroMat.id}')" class="font-editorial text-2xl sm:text-4xl font-bold leading-tight text-ink hover:underline cursor-pointer m-0">
+                  ${esc(heroMat.title)}
+                </h1>
+                <p class="mt-3.5 text-base text-secondary leading-relaxed m-0">
+                  ${esc(heroMat.summary)}
+                </p>
+                <div class="mt-4 pt-3 border-t border-line flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+                  <span>${esc(heroMat.source)} · ${esc(heroMat.tier)} · ${esc(heroMat.publishedAt)}</span>
+                  <button onclick="openMaterial('${heroMat.id}')" class="font-medium underline cursor-pointer" style="color: var(--p-editorial-accent);">
+                    阅读摘要、时间线与按需全文翻译 →
+                  </button>
+                </div>
+              ` : ''}
+            </div>
+
+            <!-- Right Column: Heat Radar Ranking -->
+            <div class="lg:col-span-5 space-y-3">
+              <div class="flex items-center justify-between pb-1.5 border-b border-line">
+                <span class="text-xs font-bold tracking-widest uppercase text-ink">全站热度雷达 · 48H 窗口</span>
+                <span class="text-xs text-muted font-mono-num">24h 半衰期</span>
+              </div>
+              <div class="divide-y divide-[var(--p-border)]">
+                ${visEvents.map((ev, i) => `
+                  <div onclick="openMaterial('${ev.representativeId}')" class="py-2.5 cursor-pointer group flex items-start gap-3">
+                    <span class="font-editorial text-xl font-bold leading-none w-5 shrink-0" style="color: ${i === 0 ? 'var(--p-editorial-accent)' : 'var(--p-ink-muted)'};">${i + 1}</span>
+                    <div class="min-w-0 flex-1 space-y-1">
+                      <div class="text-sm font-semibold text-ink group-hover:underline leading-snug">${esc(ev.title)}</div>
+                      <div class="flex flex-wrap items-center gap-2 text-xs text-muted">
+                        ${renderHeatBadge(ev)}
+                        ${renderDomainBadges(ev.visibleSelections, true)}
+                      </div>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          </section>
+
+          <!-- Below the fold: 2-Column Editorial Hairline Reading Stream -->
+          <section class="py-6">
+            <div class="flex items-center justify-between mb-4">
+              <h2 class="text-xs font-bold tracking-widest uppercase text-muted m-0">今日各关注领域精选</h2>
+              <button onclick="setView('digest')" class="text-xs underline cursor-pointer" style="color: var(--p-editorial-accent);">进入 08:00 完整日报版面 →</button>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-6">
+              ${restMaterials.map(m => {
+                const ev = m.eventId ? getEventById(m.eventId) : null;
+                return `
+                  <article onclick="openMaterial('${m.id}')" class="pb-5 border-b border-line cursor-pointer group space-y-2">
+                    <div class="flex flex-wrap items-center gap-2 text-xs">
+                      ${renderDomainBadges(getVisibleSelections(m))}
+                      ${m.manualLock ? `<span class="text-xs" style="color: var(--p-purple);">🔒 人工修正</span>` : ''}
+                      ${ev ? renderHeatBadge(ev) : ''}
+                    </div>
+                    <h3 class="font-editorial text-lg font-bold text-ink group-hover:underline leading-snug m-0">
+                      ${esc(m.title)}
+                    </h3>
+                    <p class="text-sm text-secondary leading-relaxed m-0">${esc(m.summary)}</p>
+                    <div class="text-xs text-muted flex items-center justify-between pt-1">
+                      <span>${esc(m.source)} · ${esc(m.tier)}</span>
+                      <span class="font-mono-num">${esc(m.publishedAt.slice(11))}</span>
+                    </div>
+                  </article>
+                `;
+              }).join('')}
+            </div>
+          </section>
+        `;
+      }
+
+      return `
+        <div class="max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-12">
+          <!-- Masthead -->
+          <header class="text-center space-y-2 pb-3">
+            <div class="flex items-center justify-between text-xs text-muted">
+              <span class="font-mono-num">UTC+8 · 2026.12.02 星期三</span>
+              <span class="hidden sm:inline">个人多领域外界信息聚合 · hot.524070.xyz</span>
+              <span class="font-medium">${state.role === '站主' ? '🔑 站主已登录' : '👁 访客公开模式'}</span>
+            </div>
+            <div onclick="setView('home')" class="font-editorial text-3xl sm:text-5xl font-black tracking-tight text-ink cursor-pointer">
+              YAO · HOT
+            </div>
+            <div class="broadsheet-double-rule"></div>
+            <!-- Single-row clean navigation -->
+            <nav class="flex items-center justify-center gap-1 sm:gap-5 overflow-x-auto no-scrollbar py-1.5 text-xs sm:text-sm">
+              <button onclick="setView('home')" class="px-2 py-1 cursor-pointer whitespace-nowrap ${state.view === 'home' ? 'font-bold underline underline-offset-4' : 'text-secondary hover:text-ink'}">头版</button>
+              <button onclick="setView('digest')" class="px-2 py-1 cursor-pointer whitespace-nowrap ${state.view === 'digest' ? 'font-bold underline underline-offset-4' : 'text-secondary hover:text-ink'}">今日日报</button>
+              <span class="text-muted opacity-40">|</span>
+              ${visDomains.map(d => `
+                <button onclick="setView('domain','${d.id}')" class="px-2 py-1 cursor-pointer whitespace-nowrap ${state.view === 'domain' && state.activeDomain === d.id ? 'font-bold underline underline-offset-4' : 'text-secondary hover:text-ink'}">
+                  ${d.visibility === '私密' ? '🔒' : ''}${esc(d.name)}
+                </button>
+              `).join('')}
+              <span class="text-muted opacity-40">|</span>
+              <button onclick="setView('search')" class="px-2 py-1 cursor-pointer whitespace-nowrap ${state.view === 'search' ? 'font-bold underline underline-offset-4' : 'text-secondary hover:text-ink'}">搜索</button>
+              <button onclick="setView('all')" class="px-2 py-1 cursor-pointer whitespace-nowrap ${state.view === 'all' ? 'font-bold underline underline-offset-4' : 'text-secondary hover:text-ink'}">全部资料</button>
+            </nav>
+            <div class="border-b border-line"></div>
+          </header>
+
+          ${mainHtml}
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 7. VARIANT B: 「高频情报台 · Dense Wire & Split-Pane」
+    //    3-column desktop workbench: Left narrow nav + budget meter,
+    //    Center dense scannable inbox wire (J/K keyboard nav), Right persistent preview pane.
+    // =========================================================================
+    function renderVariantB() {
+      const visDomains = getVisibleDomains();
+      const visEvents = getVisibleEvents();
+      const budgetPct = Math.min(100, Math.round((state.budgetUsed / state.budgetLimit) * 100));
+
+      let wireItems = [];
+      let wireHeading = '全部精选情报流';
+      if (state.view === 'domain') {
+        const dom = getDomainById(state.activeDomain);
+        wireHeading = `${dom.visibility === '私密' ? '🔒 ' : ''}${dom.name} · ${dom.mode}`;
+        wireItems = getVisibleMaterials().filter(m => m.selections.some(s => s.domainId === dom.id));
+      } else if (state.view === 'search') {
+        wireHeading = `FTS5 搜索结果`;
+        wireItems = renderSearchResults().hits;
+      } else if (state.view === 'all') {
+        wireHeading = `全部资料（含未入选与过期资料）`;
+        wireItems = getVisibleMaterials({ includeAll: true });
+      } else {
+        wireItems = getVisibleMaterials();
+      }
+
+      const activeMat = getMaterialById(state.selectedMaterialId) || wireItems[0];
+      const digestCols = buildDailyDigestColumns();
+
+      return `
+        <div class="max-w-[1440px] mx-auto min-h-[calc(100vh-84px)] grid grid-cols-1 lg:grid-cols-12 border-x border-line bg-surface">
+          <!-- Column 1: Left Fixed Workbench Sidebar (2 cols on lg) -->
+          <aside class="lg:col-span-2 border-b lg:border-b-0 lg:border-r border-line p-3 flex flex-col justify-between gap-4 bg-subtle">
+            <div class="space-y-4">
+              <div class="flex items-center justify-between px-1">
+                <div onclick="setView('home')" class="flex items-center gap-2 cursor-pointer">
+                  <span class="w-6 h-6 rounded-md flex items-center justify-center text-xs font-bold text-white" style="background: var(--p-accent);">Y</span>
+                  <span class="font-bold tracking-tight text-sm text-ink">yao-hot</span>
+                </div>
+                <span class="text-[11px] font-mono-num px-1.5 py-0.5 rounded bg-surface border border-line text-muted">${esc(state.role)}</span>
+              </div>
+
+              <!-- Quick Search -->
+              <input id="global-search-input" type="search" value="${esc(state.searchQuery)}"
+                oninput="setSearchQuery(this.value)" placeholder="检索资料 (FTS5)…"
+                class="w-full px-2.5 py-1.5 text-xs rounded-lg border border-line bg-surface text-ink" />
+
+              <!-- Primary Views -->
+              <nav class="space-y-0.5 text-xs">
+                <div class="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted">视图</div>
+                ${[
+                  { id: 'home', label: '⚡ 实时精选流', count: getVisibleMaterials().length },
+                  { id: 'digest', label: '🗞 今日 08:00 日报', count: digestCols.reduce((a, c) => a + c.items.length, 0) },
+                  { id: 'all', label: '🗄 全部资料', count: getVisibleMaterials({ includeAll: true }).length },
+                ].map(nav => `
+                  <button onclick="setView('${nav.id}')" class="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg cursor-pointer transition ${state.view === nav.id ? 'font-semibold' : 'text-secondary hover-row'}"
+                    style="${state.view === nav.id ? 'background: var(--p-accent-soft); color: var(--p-accent);' : ''}">
+                    <span>${nav.label}</span>
+                    <span class="font-mono-num opacity-75">${nav.count}</span>
+                  </button>
+                `).join('')}
+              </nav>
+
+              <!-- Domains -->
+              <nav class="space-y-0.5 text-xs">
+                <div class="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted">关注领域 (${visDomains.length})</div>
+                ${visDomains.map(d => {
+                  const active = state.view === 'domain' && state.activeDomain === d.id;
+                  return `
+                    <button onclick="setView('domain','${d.id}')" class="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg cursor-pointer transition ${active ? 'font-semibold' : 'text-secondary hover-row'}"
+                      style="${active ? 'background: var(--p-accent-soft); color: var(--p-accent);' : ''}">
+                      <span class="flex items-center gap-1.5 truncate">
+                        <span class="w-2 h-2 rounded-full shrink-0" style="background: ${d.color};"></span>
+                        <span class="truncate">${d.visibility === '私密' ? '🔒 ' : ''}${esc(d.name)}</span>
+                      </span>
+                      <span class="text-[10px] text-muted shrink-0">${d.mode === '逐条评分' ? '评分' : '热度'}</span>
+                    </button>
+                  `;
+                }).join('')}
+              </nav>
+            </div>
+
+            <!-- Owner-only Monthly Budget & RSS widget -->
+            ${state.role === '站主' ? `
+              <div class="rounded-xl p-2.5 border border-line bg-surface space-y-1.5 text-xs">
+                <div class="flex items-center justify-between">
+                  <span class="font-medium text-secondary">本月模型预算</span>
+                  <span class="font-mono-num font-semibold ${state.budgetTripped ? 'text-amber-500' : 'text-ink'}">\$${state.budgetUsed.toFixed(2)}/\$${state.budgetLimit}</span>
+                </div>
+                <div class="w-full h-1.5 rounded-full bg-subtle overflow-hidden">
+                  <div class="h-full rounded-full" style="width: ${state.budgetTripped ? 100 : budgetPct}%; background: ${state.budgetTripped ? 'var(--p-amber)' : 'var(--p-accent)'};"></div>
+                </div>
+                <div class="text-[11px] text-muted flex items-center justify-between">
+                  <span>${state.budgetTripped ? '⚠ 预算熔断中' : '运行正常 · 380MB'}</span>
+                  <span class="underline cursor-pointer" onclick="toggleStateDrawer(true)">模拟</span>
+                </div>
+              </div>
+            ` : `
+              <div class="rounded-xl p-2.5 border border-line bg-surface text-xs text-muted space-y-1">
+                <div class="font-medium text-secondary">公开 RSS 订阅</div>
+                <div>仅包含可见性为「公开」的关注领域与公开日报。</div>
+              </div>
+            `}
+          </aside>
+
+          <!-- Column 2: High-Density Scannable Wire (or Digest List) -->
+          <section class="lg:col-span-5 border-r border-line flex flex-col min-w-0 ${state.detailOpen ? 'hidden lg:flex' : 'flex'}">
+            <div class="px-4 py-2.5 border-b border-line flex items-center justify-between gap-2 bg-surface sticky top-0 z-10">
+              <div class="text-xs font-semibold text-ink truncate">${state.view === 'digest' ? '今日 08:00 规则日报（按领域分栏）' : esc(wireHeading)}</div>
+              <span class="text-[11px] font-mono-num text-muted hidden sm:inline">快捷键 J / K 扫读</span>
+            </div>
+
+            ${state.view === 'digest' ? `
+              <div class="divide-y divide-[var(--p-border)] overflow-y-auto">
+                ${digestCols.map(col => `
+                  <div class="p-3 space-y-2">
+                    <div class="flex items-center justify-between text-xs font-semibold text-ink px-1">
+                      <span>${col.domain.visibility === '私密' ? '🔒 ' : ''}${esc(col.domain.name)}</span>
+                      <span class="font-mono-num text-muted">${col.items.length} 条</span>
+                    </div>
+                    ${col.items.map(entry => {
+                      const selected = activeMat && activeMat.id === entry.material.id;
+                      return `
+                        <div onclick="openMaterial('${entry.material.id}')"
+                             class="p-2.5 rounded-lg border cursor-pointer transition ${selected ? '' : 'border-transparent hover-row'}"
+                             style="${selected ? 'background: var(--p-accent-soft); border-color: var(--p-accent);' : ''}">
+                          <div class="flex items-start gap-2.5">
+                            <span class="font-mono-num text-xs font-bold px-1.5 py-0.5 rounded bg-surface border border-line shrink-0">${entry.score}</span>
+                            <div class="min-w-0 flex-1">
+                              <div class="text-xs sm:text-sm font-semibold text-ink leading-snug">${esc(entry.material.title)}</div>
+                              <div class="text-xs text-muted mt-1 flex flex-wrap gap-1.5">
+                                <span>${esc(entry.material.source)}</span>
+                                ${entry.isFollowUp ? `<span style="color: var(--p-accent);">· 新进展跟进</span>` : ''}
+                                ${entry.reroutedFromPrivate ? `<span style="color: var(--p-green);">· 访客版公开重排</span>` : ''}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                `).join('')}
+              </div>
+            ` : `
+              <!-- Compact Hot Strip inside Wire -->
+              ${state.view === 'home' ? `
+                <div class="px-3 py-2 border-b border-line bg-subtle flex items-center gap-2 overflow-x-auto no-scrollbar text-xs">
+                  <span class="font-semibold text-muted shrink-0">🔥 热点:</span>
+                  ${visEvents.slice(0, 3).map(ev => `
+                    <button onclick="openMaterial('${ev.representativeId}')" class="shrink-0 px-2 py-0.5 rounded-full bg-surface border border-line text-secondary hover-row cursor-pointer">
+                      ${esc(ev.title.slice(0, 14))}… <span class="font-mono-num" style="color: var(--p-hot);">${ev.sourceCount}源</span>
+                    </button>
+                  `).join('')}
+                </div>
+              ` : ''}
+
+              <!-- High-Density Rows -->
+              <div class="divide-y divide-[var(--p-border)]">
+                ${wireItems.map(m => {
+                  const visSel = getVisibleSelections(m);
+                  const topScore = visSel.length ? Math.max(...visSel.map(s => s.score)) : '—';
+                  const ev = m.eventId ? getEventById(m.eventId) : null;
+                  const selected = activeMat && activeMat.id === m.id;
+                  return `
+                    <div onclick="openMaterial('${m.id}')"
+                         class="px-3.5 py-3 cursor-pointer transition flex items-start gap-3 ${selected ? '' : 'hover-row'}"
+                         style="${selected ? 'background: var(--p-accent-soft); box-shadow: inset 3px 0 0 var(--p-accent);' : ''}">
+                      <div class="w-10 shrink-0 text-center">
+                        <div class="font-mono-num text-sm font-bold rounded-md py-1 border border-line bg-surface"
+                             style="color: ${topScore >= 85 ? 'var(--p-accent)' : 'var(--p-ink)'};">${topScore}</div>
+                        ${ev ? `<div class="text-[10px] font-mono-num mt-1" style="color: var(--p-hot);">🔥${ev.sourceCount}</div>` : ''}
+                      </div>
+                      <div class="min-w-0 flex-1 space-y-1">
+                        <div class="text-sm font-semibold text-ink leading-snug">${esc(m.title)}</div>
+                        <div class="text-xs text-secondary line-clamp-1">${esc(m.summary)}</div>
+                        <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-muted pt-0.5">
+                          ${renderDomainBadges(visSel, true)}
+                          ${m.status !== '精选' ? `<span class="px-1.5 py-0.5 rounded bg-subtle">${esc(m.status)}</span>` : ''}
+                          <span>${esc(m.source)}</span>
+                          <span class="font-mono-num">· ${esc(m.publishedAt.slice(11))}</span>
+                          ${m.manualLock ? `<span style="color: var(--p-purple);">🔒</span>` : ''}
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            `}
+          </section>
+
+          <!-- Column 3: Persistent Master-Detail Reading Pane (5 cols on lg) -->
+          <main class="lg:col-span-5 p-4 sm:p-6 bg-surface min-w-0 ${state.detailOpen ? 'block' : 'hidden lg:block'}">
+            <div class="lg:hidden mb-3">
+              <button onclick="closeDetail()" class="text-xs px-2.5 py-1 rounded border border-line bg-subtle text-secondary cursor-pointer">← 返回情报列表</button>
+            </div>
+            ${renderMaterialDetailBody(activeMat)}
+          </main>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 8. VARIANT C: 「事件时间轴 · Event-First Pulse」
+    //    Single centered vertical timeline where Global Events are first-class
+    //    expandable clusters (showing multi-source aggregation & progress),
+    //    plus slide-over reading sheet.
+    // =========================================================================
+    function renderVariantC() {
+      const visDomains = getVisibleDomains();
+      const visEvents = getVisibleEvents().filter(ev =>
+        state.pulseFilter === 'all' || ev.visibleSelections.some(s => s.domainId === state.pulseFilter)
+      );
+      const standaloneMaterials = getVisibleMaterials().filter(m =>
+        !m.eventId && (state.pulseFilter === 'all' || m.selections.some(s => s.domainId === state.pulseFilter))
+      );
+      const activeMat = getMaterialById(state.selectedMaterialId);
+
+      let bodyHtml = '';
+      if (state.view === 'digest') {
+        const cols = buildDailyDigestColumns();
+        bodyHtml = `
+          <div class="space-y-5">
+            <div class="rounded-2xl p-4 border border-line bg-surface flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div class="text-xs font-semibold" style="color: var(--p-accent);">今日 08:00 规则日报 · 事件去重视图</div>
+                <div class="text-base font-bold text-ink mt-0.5">2026-12-02（${state.role}视角）</div>
+              </div>
+              <span class="text-xs text-muted">每个事件仅在最高分可见领域出现 1 次</span>
+            </div>
+            ${cols.map(col => `
+              <div class="space-y-2.5">
+                <div class="flex items-center gap-2 text-sm font-bold text-ink">
+                  <span class="w-2.5 h-2.5 rounded-full" style="background: ${col.domain.color};"></span>
+                  <span>${col.domain.visibility === '私密' ? '🔒 ' : ''}${esc(col.domain.name)}</span>
+                  <span class="text-xs font-normal text-muted">(${esc(col.domain.mode)})</span>
+                </div>
+                <div class="pl-4 border-l-2 space-y-3" style="border-color: ${col.domain.color}55;">
+                  ${col.items.map(entry => `
+                    <div onclick="openMaterial('${entry.material.id}')" class="rounded-xl p-4 border border-line bg-surface hover-row cursor-pointer space-y-1.5">
+                      <div class="flex flex-wrap items-center gap-2 text-xs">
+                        <span class="font-mono-num font-bold" style="color: ${col.domain.color};">${entry.score} 分</span>
+                        ${entry.event ? renderHeatBadge(entry.event) : ''}
+                        ${entry.isFollowUp ? `<span class="px-1.5 py-0.5 rounded" style="background: var(--p-accent-soft); color: var(--p-accent);">新进展跟进</span>` : ''}
+                        ${entry.reroutedFromPrivate ? `<span class="px-1.5 py-0.5 rounded" style="background: var(--p-green-soft); color: var(--p-green);">公开领域自动重排</span>` : ''}
+                      </div>
+                      <div class="text-base font-bold text-ink">${esc(entry.material.title)}</div>
+                      <p class="text-xs sm:text-sm text-secondary m-0 leading-relaxed">${esc(entry.material.summary)}</p>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `;
+      } else if (state.view === 'search' || state.view === 'all') {
+        const hits = state.view === 'search' ? renderSearchResults().hits : getVisibleMaterials({ includeAll: true });
+        bodyHtml = `
+          <div class="space-y-3">
+            <input id="global-search-input" type="search" value="${esc(state.searchQuery)}"
+              oninput="setSearchQuery(this.value)" placeholder="在可见范围内搜索标题、摘要或正文…"
+              class="w-full px-4 py-2.5 text-sm rounded-xl border border-line bg-surface text-ink" />
+            ${hits.map(m => `
+              <div onclick="openMaterial('${m.id}')" class="rounded-xl p-4 border border-line bg-surface hover-row cursor-pointer space-y-1.5">
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                  ${renderDomainBadges(getVisibleSelections(m))}
+                  ${m.status !== '精选' ? `<span class="px-1.5 py-0.5 rounded bg-subtle text-muted">${esc(m.status)}</span>` : ''}
+                  <span class="text-muted font-mono-num">${esc(m.publishedAt)}</span>
+                </div>
+                <div class="text-sm font-bold text-ink">${esc(m.title)}</div>
+                <p class="text-xs text-secondary m-0">${esc(m.summary)}</p>
+              </div>
+            `).join('')}
+          </div>
+        `;
+      } else {
+        // HOME: Event-First Pulse Vertical Timeline
+        bodyHtml = `
+          <!-- Domain Filter Pills -->
+          <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-2">
+            <button onclick="setPulseFilter('all')" class="px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer shrink-0 border transition"
+              style="${state.pulseFilter === 'all' ? 'background: var(--p-ink); color: var(--p-surface); border-color: var(--p-ink);' : 'background: var(--p-surface); color: var(--p-ink-secondary); border-color: var(--p-border);'}">
+              全部脉搏 (${visEvents.length} 事件)
+            </button>
+            ${visDomains.map(d => {
+              const active = state.pulseFilter === d.id;
+              return `
+                <button onclick="setPulseFilter('${d.id}')" class="px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer shrink-0 border transition flex items-center gap-1.5"
+                  style="${active ? `background: ${d.color}; color: #fff; border-color: ${d.color};` : 'background: var(--p-surface); color: var(--p-ink-secondary); border-color: var(--p-border);'}">
+                  <span>${d.visibility === '私密' ? '🔒' : ''}${esc(d.name)}</span>
+                  <span class="opacity-75 text-[11px]">${d.mode === '逐条评分' ? '逐条' : '热度'}</span>
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          <!-- Vertical Pulse Rail of Global Events -->
+          <div class="relative pl-5 sm:pl-7 border-l-2 border-line space-y-5 mt-3">
+            ${visEvents.map(ev => {
+              const rep = getMaterialById(ev.representativeId);
+              const expanded = !!state.expandedEvents[ev.id];
+              return `
+                <article class="relative rounded-2xl border border-line bg-surface p-4 sm:p-5 shadow-sm">
+                  <!-- Timeline Pulse Dot -->
+                  <span class="absolute -left-[27px] sm:-left-[35px] top-6 w-3.5 h-3.5 rounded-full border-2 border-[var(--p-bg-pulse)]"
+                    style="background: ${ev.trend === '上升' ? 'var(--p-hot)' : 'var(--p-accent)'};"></span>
+
+                  <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <div class="flex flex-wrap items-center gap-2">
+                      ${renderHeatBadge(ev)}
+                      ${renderDomainBadges(ev.visibleSelections)}
+                      ${ev.visibleSelections.length > 1 ? `<span class="text-[11px] px-1.5 py-0.5 rounded bg-subtle text-secondary">跨领域事件</span>` : ''}
+                    </div>
+                    <span class="text-xs font-mono-num text-muted">更新 ${esc(ev.lastUpdated.slice(11))}</span>
+                  </div>
+
+                  <h2 onclick="openMaterial('${rep.id}')" class="text-base sm:text-lg font-bold text-ink leading-snug hover:underline cursor-pointer m-0">
+                    ${esc(ev.title)}
+                  </h2>
+                  <p class="text-sm text-secondary leading-relaxed mt-2 mb-3">
+                    ${esc(rep.summary)}
+                  </p>
+
+                  <!-- Inline Actions: Expand Event Sub-timeline OR Open Reading Sheet -->
+                  <div class="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-line text-xs">
+                    <button onclick="toggleEventExpand('${ev.id}')" class="px-2.5 py-1 rounded-lg bg-subtle text-secondary hover-row cursor-pointer font-medium">
+                      ${expanded ? '▾ 收起' : '▸ 展开'}事件进展与 ${ev.timeline.length} 家信源对照
+                    </button>
+                    <button onclick="openMaterial('${rep.id}')" class="px-3 py-1 rounded-lg font-medium cursor-pointer"
+                      style="background: var(--p-accent-soft); color: var(--p-accent);">
+                      精读详情 / 按需翻译 →
+                    </button>
+                  </div>
+
+                  ${expanded ? `
+                    <div class="mt-3 pt-3 border-t border-dashed border-line space-y-2.5">
+                      ${ev.timeline.map(node => `
+                        <div class="flex items-start gap-2.5 text-xs">
+                          <span class="font-mono-num text-muted shrink-0 w-12">${esc(node.time.slice(11))}</span>
+                          <span class="px-1.5 py-0.5 rounded shrink-0"
+                            style="background: ${node.relation === '新进展' ? 'var(--p-accent-soft)' : 'var(--p-surface-subtle)'}; color: ${node.relation === '新进展' ? 'var(--p-accent)' : 'var(--p-ink-muted)'};">
+                            ${esc(node.relation)}
+                          </span>
+                          <div class="min-w-0">
+                            <span class="font-semibold text-ink">${esc(node.source)}：</span>
+                            <span class="text-secondary">${esc(node.title)}</span>
+                          </div>
+                        </div>
+                      `).join('')}
+                    </div>
+                  ` : ''}
+                </article>
+              `;
+            }).join('')}
+
+            <!-- Standalone Single-Article Picks interleaved as lightweight notes -->
+            ${standaloneMaterials.length ? `
+              <div class="pt-2 space-y-3">
+                <div class="text-xs font-semibold uppercase tracking-wider text-muted">独立深度精选（逐条评分单篇好文）</div>
+                ${standaloneMaterials.map(m => `
+                  <article onclick="openMaterial('${m.id}')" class="relative rounded-xl border border-dashed border-strong bg-surface p-4 hover-row cursor-pointer space-y-1.5">
+                    <span class="absolute -left-[25px] sm:-left-[33px] top-5 w-2.5 h-2.5 rounded-full bg-subtle border border-strong"></span>
+                    <div class="flex flex-wrap items-center gap-2 text-xs">
+                      ${renderDomainBadges(getVisibleSelections(m))}
+                      ${renderTierBadge(m.tier)}
+                      ${m.manualLock ? `<span style="color: var(--p-purple);">🔒 人工修正</span>` : ''}
+                    </div>
+                    <h3 class="text-sm sm:text-base font-bold text-ink m-0">${esc(m.title)}</h3>
+                    <p class="text-xs sm:text-sm text-secondary m-0 leading-relaxed">${esc(m.summary)}</p>
+                  </article>
+                `).join('')}
+              </div>
+            ` : ''}
+          </div>
+        `;
+      }
+
+      return `
+        <div class="min-h-[calc(100vh-84px)]">
+          <!-- Sticky Minimal Header -->
+          <header class="sticky top-0 z-20 border-b border-line bg-surface/95 backdrop-blur">
+            <div class="max-w-3xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+              <div onclick="setView('home')" class="flex items-center gap-2 cursor-pointer">
+                <span class="w-2.5 h-2.5 rounded-full" style="background: var(--p-hot);"></span>
+                <span class="font-bold text-base tracking-tight text-ink">yao-hot</span>
+                <span class="hidden sm:inline text-xs text-muted">· 事件脉搏</span>
+              </div>
+              <nav class="flex items-center gap-1 sm:gap-2 text-xs">
+                ${[
+                  { id: 'home', label: '脉搏流' },
+                  { id: 'digest', label: '08:00 日报' },
+                  { id: 'search', label: '搜索' },
+                  { id: 'all', label: '全部资料' },
+                ].map(n => `
+                  <button onclick="setView('${n.id}')" class="px-2.5 py-1.5 rounded-lg cursor-pointer transition ${state.view === n.id ? 'font-semibold' : 'text-secondary hover-row'}"
+                    style="${state.view === n.id ? 'background: var(--p-surface-subtle); color: var(--p-ink);' : ''}">
+                    ${n.label}
+                  </button>
+                `).join('')}
+              </nav>
+            </div>
+          </header>
+
+          <main class="max-w-3xl mx-auto px-4 py-5">
+            ${bodyHtml}
+          </main>
+
+          <!-- Slide-Over Reading Sheet (keeps timeline scroll position!) -->
+          ${state.detailOpen && activeMat ? `
+            <div onclick="closeDetail()" class="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px]"></div>
+            <div class="fixed top-0 right-0 bottom-0 z-40 w-full max-w-xl bg-surface border-l border-line shadow-2xl overflow-y-auto p-5 sm:p-6 pb-24">
+              <div class="flex items-center justify-between pb-3 mb-4 border-b border-line sticky top-0 bg-surface z-10">
+                <span class="text-xs font-semibold text-muted">资料精读与事件时间线</span>
+                <button onclick="closeDetail()" class="px-2.5 py-1 rounded-lg bg-subtle text-xs text-ink hover-row cursor-pointer">关闭 ✕</button>
+              </div>
+              ${renderMaterialDetailBody(activeMat)}
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 9. VARIANT D: 「多栏专栏看板 · Bento Morning Briefing」
+    //    All domains visible side-by-side at once (2x2 matrix for Owner,
+    //    auto-reflowing to 2 wide columns for Guest) + Morning Briefing Banner
+    //    + Centered Focus Modal with Article/Event tabs.
+    // =========================================================================
+    function renderVariantD() {
+      const visDomains = getVisibleDomains();
+      const visEvents = getVisibleEvents();
+      const visMaterials = getVisibleMaterials();
+      const digestCols = buildDailyDigestColumns();
+      const activeMat = getMaterialById(state.selectedMaterialId);
+      const activeEv = activeMat && activeMat.eventId ? getEventById(activeMat.eventId) : null;
+
+      let contentHtml = '';
+      if (state.view === 'digest') {
+        contentHtml = `
+          <section class="space-y-4">
+            <div class="rounded-2xl p-5 border border-line bg-surface flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div class="text-xs font-semibold uppercase tracking-wider" style="color: var(--p-accent);">08:00 规则日报 · 分栏看板</div>
+                <h1 class="text-xl sm:text-2xl font-bold text-ink mt-1 m-0">2026-12-02 当日要闻汇总</h1>
+              </div>
+              <div class="text-xs px-3 py-1.5 rounded-xl bg-subtle text-secondary">
+                ${state.role === '站主' ? '站主视角：4 领域完整分栏（含私密领域）' : '访客视角：仅公开领域重排落栏（零泄露）'}
+              </div>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              ${digestCols.map(col => `
+                <div class="rounded-2xl border border-line bg-surface p-4 space-y-3">
+                  <div class="flex items-center justify-between pb-2.5 border-b border-line">
+                    <div class="flex items-center gap-2">
+                      <span class="w-3 h-3 rounded-md" style="background: ${col.domain.color};"></span>
+                      <h2 class="text-base font-bold text-ink m-0">${col.domain.visibility === '私密' ? '🔒 ' : ''}${esc(col.domain.name)}</h2>
+                    </div>
+                    <span class="text-xs font-mono-num text-muted">${col.items.length} 条</span>
+                  </div>
+                  ${col.items.map(entry => `
+                    <div onclick="openMaterial('${entry.material.id}')" class="p-3 rounded-xl bg-subtle hover-row cursor-pointer space-y-1">
+                      <div class="flex flex-wrap items-center gap-2 text-xs">
+                        <span class="font-mono-num font-bold" style="color: ${col.domain.color};">${entry.score} 分</span>
+                        <span class="text-muted">${esc(entry.material.source)}</span>
+                        ${entry.isFollowUp ? `<span class="px-1.5 py-0.5 rounded bg-surface" style="color: var(--p-accent);">跟进</span>` : ''}
+                        ${entry.reroutedFromPrivate ? `<span class="px-1.5 py-0.5 rounded bg-surface" style="color: var(--p-green);">访客重排落栏</span>` : ''}
+                      </div>
+                      <div class="text-sm font-bold text-ink leading-snug">${esc(entry.material.title)}</div>
+                      <p class="text-xs text-secondary m-0 line-clamp-2">${esc(entry.material.summary)}</p>
+                    </div>
+                  `).join('')}
+                </div>
+              `).join('')}
+            </div>
+          </section>
+        `;
+      } else if (state.view === 'search' || state.view === 'all') {
+        const hits = state.view === 'search' ? renderSearchResults().hits : getVisibleMaterials({ includeAll: true });
+        contentHtml = `
+          <section class="rounded-2xl border border-line bg-surface p-4 sm:p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <h1 class="text-lg font-bold text-ink m-0">${state.view === 'search' ? '全站 FTS5 搜索' : '全部资料档案'}</h1>
+              <input id="global-search-input" type="search" value="${esc(state.searchQuery)}"
+                oninput="setSearchQuery(this.value)" placeholder="输入关键词实时筛选…"
+                class="px-3 py-1.5 text-xs rounded-xl border border-line bg-subtle text-ink w-full sm:w-72" />
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+              ${hits.map(m => `
+                <div onclick="openMaterial('${m.id}')" class="p-3.5 rounded-xl border border-line hover-row cursor-pointer space-y-1.5">
+                  <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                    ${renderDomainBadges(getVisibleSelections(m))}
+                    ${m.status !== '精选' ? `<span class="px-1.5 py-0.5 rounded bg-subtle text-muted">${esc(m.status)}</span>` : ''}
+                  </div>
+                  <div class="text-sm font-bold text-ink leading-snug">${esc(m.title)}</div>
+                  <div class="text-xs text-muted flex justify-between">
+                    <span>${esc(m.source)}</span>
+                    <span class="font-mono-num">${esc(m.publishedAt)}</span>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </section>
+        `;
+      } else {
+        // HOME: Bento Morning Briefing + Parallel Domain Columns Matrix
+        const leadMat = visMaterials[0];
+        contentHtml = `
+          <!-- Top Bento Row: Morning Digest Banner (7 cols) + Global Heat Top 4 (5 cols) -->
+          <section class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div class="lg:col-span-7 rounded-2xl border border-line bg-surface p-5 flex flex-col justify-between gap-4">
+              <div class="space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full"
+                    style="background: var(--p-accent-soft); color: var(--p-accent);">
+                    ☀ 今日 08:00 晨间总览 · ${visDomains.length} 个可见领域
+                  </span>
+                  <button onclick="setView('digest')" class="text-xs font-medium underline cursor-pointer" style="color: var(--p-accent);">
+                    查看完整日报 →
+                  </button>
+                </div>
+                ${leadMat ? `
+                  <h1 onclick="openMaterial('${leadMat.id}')" class="text-xl sm:text-2xl font-bold text-ink leading-snug hover:underline cursor-pointer m-0">
+                    ${esc(leadMat.title)}
+                  </h1>
+                  <p class="text-sm text-secondary leading-relaxed m-0">${esc(leadMat.summary)}</p>
+                ` : ''}
+              </div>
+              ${leadMat ? `
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-line text-xs">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    ${renderDomainBadges(getVisibleSelections(leadMat))}
+                    <span class="text-muted">${esc(leadMat.source)}</span>
+                  </div>
+                  <button onclick="openMaterial('${leadMat.id}')" class="px-3 py-1 rounded-lg font-medium cursor-pointer bg-subtle text-ink hover-row">
+                    打开专注弹窗
+                  </button>
+                </div>
+              ` : ''}
+            </div>
+
+            <div class="lg:col-span-5 rounded-2xl border border-line bg-surface p-5 space-y-3">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold uppercase tracking-wider text-ink">🔥 全站热点事件 TOP ${visEvents.length}</span>
+                <span class="text-xs font-mono-num text-muted">48h 独立信源</span>
+              </div>
+              <div class="space-y-2">
+                ${visEvents.slice(0, 4).map(ev => `
+                  <div onclick="openMaterial('${ev.representativeId}', 'event')" class="p-2.5 rounded-xl bg-subtle hover-row cursor-pointer flex items-center justify-between gap-3">
+                    <div class="min-w-0">
+                      <div class="text-xs sm:text-sm font-semibold text-ink truncate">${esc(ev.title)}</div>
+                      <div class="text-[11px] text-muted mt-0.5 flex items-center gap-1.5">
+                        ${ev.visibleSelections.map(s => getDomainById(s.domainId).name).join(' / ')}
+                      </div>
+                    </div>
+                    <span class="shrink-0 font-mono-num text-xs font-bold px-2 py-1 rounded-lg bg-surface" style="color: var(--p-hot);">
+                      ${ev.sourceCount} 源 ${ev.trend === '上升' ? '↑' : ev.trend === '新' ? '★' : ''}
+                    </span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          </section>
+
+          <!-- Middle Bento Matrix: Parallel Side-by-Side Domain Columns! -->
+          <section class="mt-4">
+            <div class="flex items-center justify-between mb-2.5 px-1">
+              <h2 class="text-xs font-bold uppercase tracking-wider text-muted m-0">
+                关注领域并行对照（不跨领域去重 · 一眼扫全盘）
+              </h2>
+              <span class="text-xs text-muted">${state.role === '访客' ? '已自动隐藏私密领域并重排为双栏' : '2×2 四领域全景'}</span>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              ${visDomains.map(dom => {
+                const mats = visMaterials.filter(m => m.selections.some(s => s.domainId === dom.id));
+                return `
+                  <div class="rounded-2xl border border-line bg-surface overflow-hidden flex flex-col">
+                    <!-- Column Color Header -->
+                    <div class="px-4 py-3 border-b border-line flex items-center justify-between" style="background: ${dom.color}0d;">
+                      <div class="flex items-center gap-2">
+                        <span class="w-2.5 h-2.5 rounded-full" style="background: ${dom.color};"></span>
+                        <h3 class="text-sm font-bold text-ink m-0">${dom.visibility === '私密' ? '🔒 ' : ''}${esc(dom.name)}</h3>
+                        <span class="text-[11px] px-1.5 py-0.5 rounded bg-surface border border-line text-muted">${esc(dom.mode)}</span>
+                      </div>
+                      <span class="text-[11px] font-mono-num text-muted">${esc(dom.visibility)} · ${mats.length}条</span>
+                    </div>
+                    <!-- Items inside Domain Column -->
+                    <div class="divide-y divide-[var(--p-border)] flex-1">
+                      ${mats.map(m => {
+                        const sel = m.selections.find(s => s.domainId === dom.id);
+                        const ev = m.eventId ? getEventById(m.eventId) : null;
+                        return `
+                          <div onclick="openMaterial('${m.id}')" class="p-4 hover-row cursor-pointer space-y-1.5">
+                            <div class="flex items-center justify-between gap-2 text-xs">
+                              <span class="text-muted truncate">${esc(m.source)} · ${esc(m.tier.slice(0, 2))}</span>
+                              <div class="flex items-center gap-1.5 shrink-0">
+                                ${ev ? `<span class="font-mono-num text-[11px]" style="color: var(--p-hot);">🔥${ev.sourceCount}</span>` : ''}
+                                <span class="font-mono-num font-bold px-1.5 py-0.5 rounded" style="background: ${dom.color}18; color: ${dom.color};">${sel.score}</span>
+                              </div>
+                            </div>
+                            <div class="text-sm font-bold text-ink leading-snug">${esc(m.title)}</div>
+                            <p class="text-xs text-secondary leading-relaxed line-clamp-2 m-0">${esc(m.summary)}</p>
+                          </div>
+                        `;
+                      }).join('')}
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </section>
+        `;
+      }
+
+      return `
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 pt-4 pb-10 space-y-4">
+          <!-- Compact Pill Header -->
+          <header class="rounded-2xl border border-line bg-surface px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+            <div onclick="setView('home')" class="flex items-center gap-2.5 cursor-pointer">
+              <div class="w-7 h-7 rounded-xl flex items-center justify-center font-bold text-xs text-white" style="background: linear-gradient(135deg, #2563eb, #7c3aed);">YH</div>
+              <div>
+                <div class="text-sm font-bold text-ink leading-none">yao-hot</div>
+                <div class="text-[11px] text-muted mt-0.5">个人多领域信息看板</div>
+              </div>
+            </div>
+            <nav class="flex items-center gap-1 text-xs">
+              ${[
+                { id: 'home', label: '全景看板' },
+                { id: 'digest', label: '08:00 日报' },
+                { id: 'search', label: '搜索' },
+                { id: 'all', label: '全部资料' },
+              ].map(n => `
+                <button onclick="setView('${n.id}')" class="px-3 py-1.5 rounded-xl cursor-pointer transition ${state.view === n.id ? 'font-semibold' : 'text-secondary hover-row'}"
+                  style="${state.view === n.id ? 'background: var(--p-accent-soft); color: var(--p-accent);' : ''}">
+                  ${n.label}
+                </button>
+              `).join('')}
+            </nav>
+            <div class="hidden sm:flex items-center gap-2 text-xs text-muted font-mono-num">
+              <span>${state.role === '站主' ? `预算 \$${state.budgetUsed.toFixed(2)}/\$${state.budgetLimit}` : '公开只读 · 60s 缓存'}</span>
+            </div>
+          </header>
+
+          ${contentHtml}
+
+          <!-- Centered Focus Modal with Article / Event Tabs -->
+          ${state.detailOpen && activeMat ? `
+            <div onclick="closeDetail()" class="fixed inset-0 z-40 bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-6">
+              <div onclick="event.stopPropagation()" class="w-full max-w-2xl max-h-[82vh] rounded-2xl border border-line bg-surface shadow-2xl flex flex-col overflow-hidden">
+                <div class="px-5 py-3 border-b border-line flex items-center justify-between gap-2 bg-subtle">
+                  <div class="flex items-center gap-1 text-xs">
+                    <button onclick="setDetailTab('article')" class="px-3 py-1 rounded-lg cursor-pointer ${state.detailTab === 'article' ? 'bg-surface font-semibold text-ink shadow-sm' : 'text-muted'}">
+                      资料精读与翻译
+                    </button>
+                    ${activeEv ? `
+                      <button onclick="setDetailTab('event')" class="px-3 py-1 rounded-lg cursor-pointer ${state.detailTab === 'event' ? 'bg-surface font-semibold text-ink shadow-sm' : 'text-muted'}">
+                        事件时间线 (${activeEv.timeline.length})
+                      </button>
+                    ` : ''}
+                  </div>
+                  <button onclick="closeDetail()" class="px-2.5 py-1 rounded-lg bg-surface border border-line text-xs text-ink cursor-pointer">关闭 ✕</button>
+                </div>
+                <div class="p-5 overflow-y-auto">
+                  ${state.detailTab === 'event' && activeEv
+                    ? `
+                      <div class="space-y-3">
+                        <div class="flex flex-wrap items-center gap-2">
+                          ${renderHeatBadge(activeEv)}
+                          ${renderDomainBadges(activeEv.selections.filter(s => isDomainVisible(s.domainId)))}
+                        </div>
+                        <h2 class="text-lg font-bold text-ink m-0">${esc(activeEv.title)}</h2>
+                        ${renderTimelineBlock(activeEv)}
+                      </div>
+                    `
+                    : renderMaterialDetailBody(activeMat)
+                  }
+                </div>
+              </div>
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 10. RENDER ENGINE & FLOATING SWITCHER SYNC
+    // =========================================================================
+    function renderSwitcherAndState() {
+      const pillsEl = document.getElementById('switcher-pills');
+      pillsEl.innerHTML = VARIANTS.map(v => {
+        const active = v.key === state.variant;
+        return `
+          <button onclick="setVariant('${v.key}')"
+            class="px-2.5 py-1 rounded-full text-xs cursor-pointer transition whitespace-nowrap flex items-center gap-1"
+            style="${active
+              ? 'background: #3b82f6; color: #ffffff; font-weight: 600;'
+              : 'color: var(--p-dock-muted);'}">
+            <span class="font-mono-num">${v.key}</span>
+            <span class="${active ? 'inline' : 'hidden sm:inline'}">${active ? `(${v.name})` : v.short}</span>
+          </button>
+        `;
+      }).join('');
+
+      document.getElementById('dock-role-toggle').innerHTML = state.role === '站主'
+        ? `<span>🔑</span><span class="hidden sm:inline">站主</span>`
+        : `<span>👁</span><span class="hidden sm:inline">访客</span>`;
+
+      document.getElementById('dock-theme-toggle').innerHTML = state.theme === 'light'
+        ? `<span title="切换到深色">☾</span>`
+        : `<span title="切换到浅色">☀</span>`;
+
+      const drawer = document.getElementById('state-drawer');
+      drawer.classList.toggle('hidden', !state.stateDrawerOpen);
+      if (state.stateDrawerOpen) {
+        document.getElementById('st-role-btn').textContent = state.role;
+        document.getElementById('st-budget-btn').textContent = state.budgetTripped ? '已熔断 ⚠' : '正常';
+        const activeVariantMeta = VARIANTS.find(v => v.key === state.variant);
+        document.getElementById('st-json').textContent = JSON.stringify({
+          variant: `${state.variant} (${activeVariantMeta.name})`,
+          urlParam: `?variant=${state.variant}`,
+          role: state.role,
+          visibleDomains: getVisibleDomains().map(d => `${d.name}[${d.visibility}]`),
+          view: state.view,
+          theme: state.theme,
+          budget: `\$${state.budgetUsed.toFixed(2)} / \$${state.budgetLimit.toFixed(2)}`,
+          budgetTripped: state.budgetTripped,
+          cachedTranslations: Object.keys(state.translatedIds).filter(k => state.translatedIds[k] === 'done'),
+          timelineOrder: state.timelineOrder,
+        }, null, 2);
+      }
+    }
+
+    function render() {
+      const root = document.getElementById('proto-root');
+      root.className = `mode-${state.theme} variant-${state.variant}`;
+
+      const canvas = document.getElementById('app-canvas');
+      if (state.variant === 'A') canvas.innerHTML = renderVariantA();
+      else if (state.variant === 'B') canvas.innerHTML = renderVariantB();
+      else if (state.variant === 'C') canvas.innerHTML = renderVariantC();
+      else canvas.innerHTML = renderVariantD();
+
+      renderSwitcherAndState();
+    }
+
+    // Listen for host themechange event
+    window.addEventListener('themechange', () => {
+      state.theme = detectInitialTheme();
+      render();
+    });
+
+    // Initial Boot
+    syncUrlParam();
+    render();
+  </script>
+</body>
+</html>
