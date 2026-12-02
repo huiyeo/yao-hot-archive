@@ -1,0 +1,294 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/huiyeo/yao-hot/internal/clock"
+	"github.com/huiyeo/yao-hot/internal/domain"
+)
+
+// PendingMaterial holds a 资料 and its enabled per_item 关注领域 waiting for pipeline work.
+type PendingMaterial struct {
+	Material        domain.Material
+	PerItemInterest []domain.Interest
+}
+
+// ListPendingPerItemMaterials returns 资料 mounted to at least one enabled per_item 关注领域
+// that still needs prescreening, blind scoring, or Chinese writing.
+func (s *Store) ListPendingPerItemMaterials(ctx context.Context, limit int) ([]PendingMaterial, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+
+	rows, err := s.db.QueryContext(ctx, `
+SELECT DISTINCT m.id, m.source_id, src.name, src.tier,
+       m.title, m.url, COALESCE(m.canonical_url, ''), m.content_fingerprint,
+       m.body, m.published_at, m.collected_at
+FROM materials m
+JOIN sources src ON src.id = m.source_id
+JOIN source_interests si ON si.source_id = m.source_id
+JOIN interests i ON i.id = si.interest_id
+WHERE i.enabled = 1
+  AND i.selection_mode = 'per_item'
+  AND (
+    NOT EXISTS (
+      SELECT 1 FROM material_prescreens p
+      WHERE p.material_id = m.id AND p.interest_id = i.id
+    )
+    OR EXISTS (
+      SELECT 1 FROM material_selections sel
+      WHERE sel.material_id = m.id
+        AND sel.interest_id = i.id
+        AND sel.status IN ('pending', 'scored')
+    )
+  )
+ORDER BY m.id ASC
+LIMIT ?`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list pending per_item materials: %w", err)
+	}
+	defer rows.Close()
+
+	mats := []domain.Material{}
+	for rows.Next() {
+		var (
+			m       domain.Material
+			tierInt int
+			pubText string
+			colText string
+		)
+		if err := rows.Scan(
+			&m.ID, &m.SourceID, &m.SourceName, &tierInt,
+			&m.Title, &m.URL, &m.CanonicalURL, &m.ContentFingerprint,
+			&m.Body, &pubText, &colText,
+		); err != nil {
+			return nil, err
+		}
+		m.SourceTier = domain.SourceTier(tierInt)
+		m.PublishedAt = parseTimestamp(pubText)
+		m.CollectedAt = parseTimestamp(colText)
+		mats = append(mats, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	out := make([]PendingMaterial, 0, len(mats))
+	for _, mat := range mats {
+		interests, err := s.listEnabledPerItemInterestsForSource(ctx, mat.SourceID)
+		if err != nil {
+			return nil, err
+		}
+		if len(interests) == 0 {
+			continue
+		}
+		out = append(out, PendingMaterial{
+			Material:        mat,
+			PerItemInterest: interests,
+		})
+	}
+	return out, nil
+}
+
+func (s *Store) listEnabledPerItemInterestsForSource(ctx context.Context, sourceID int64) ([]domain.Interest, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT i.id, i.name, i.slug, i.visibility, i.selection_mode, i.selection_prompt,
+       i.threshold_tier1, i.threshold_tier2, i.threshold_tier3, i.enabled, i.created_at, i.updated_at
+FROM source_interests si
+JOIN interests i ON i.id = si.interest_id
+WHERE si.source_id = ?
+  AND i.enabled = 1
+  AND i.selection_mode = 'per_item'
+ORDER BY i.id ASC`, sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("list per_item interests for source %d: %w", sourceID, err)
+	}
+	defer rows.Close()
+
+	out := []domain.Interest{}
+	for rows.Next() {
+		it, err := scanInterest(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// SavePrescreenResults persists 预筛 verdicts for one 资料 and initializes pending selection rows for PASS verdicts.
+func (s *Store) SavePrescreenResults(ctx context.Context, materialID int64, records []domain.PrescreenRecord, now time.Time) error {
+	if len(records) == 0 {
+		return nil
+	}
+	ts := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin save prescreens: %w", err)
+	}
+	defer tx.Rollback()
+
+	for _, rec := range records {
+		if !rec.Verdict.Valid() {
+			return fmt.Errorf("invalid prescreen verdict %q", rec.Verdict)
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO material_prescreens (material_id, interest_id, verdict, reason, created_at)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(material_id, interest_id) DO UPDATE SET
+	verdict = excluded.verdict,
+	reason = excluded.reason`,
+			materialID, rec.InterestID, string(rec.Verdict), rec.Reason, ts,
+		); err != nil {
+			return fmt.Errorf("upsert prescreen (%d,%d): %w", materialID, rec.InterestID, err)
+		}
+
+		if rec.Verdict == domain.PrescreenPass {
+			if _, err := tx.ExecContext(ctx, `
+INSERT OR IGNORE INTO material_selections (
+	material_id, interest_id, status, created_at, updated_at
+) VALUES (?, ?, 'pending', ?, ?)`,
+				materialID, rec.InterestID, ts, ts,
+			); err != nil {
+				return fmt.Errorf("init selection (%d,%d): %w", materialID, rec.InterestID, err)
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit prescreens: %w", err)
+	}
+	return nil
+}
+
+// GetSelection loads a single (material_id, interest_id) evaluation record.
+func (s *Store) GetSelection(ctx context.Context, materialID, interestID int64) (domain.MaterialSelection, error) {
+	row := s.db.QueryRowContext(ctx, `
+SELECT sel.id, sel.material_id, sel.interest_id, i.name, i.slug,
+       sel.score1, sel.score1_reason, sel.score2, sel.score2_reason,
+       sel.average_score, sel.threshold_applied, sel.selected,
+       sel.zh_title, sel.zh_summary, sel.selection_reason, sel.status,
+       sel.created_at, sel.updated_at
+FROM material_selections sel
+JOIN interests i ON i.id = sel.interest_id
+WHERE sel.material_id = ? AND sel.interest_id = ?`, materialID, interestID)
+	rec, err := scanMaterialSelection(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.MaterialSelection{}, ErrNotFound
+	}
+	return rec, err
+}
+
+// SaveScoreAttempt persists either blind scoring attempt 1 or 2.
+// Once both scores exist, it applies the exact rule: score1 + score2 >= 2 * threshold.
+func (s *Store) SaveScoreAttempt(
+	ctx context.Context,
+	materialID, interestID int64,
+	attempt, score int,
+	reason string,
+	threshold int,
+	now time.Time,
+) (domain.MaterialSelection, error) {
+	if attempt != 1 && attempt != 2 {
+		return domain.MaterialSelection{}, fmt.Errorf("invalid score attempt %d", attempt)
+	}
+	ts := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return domain.MaterialSelection{}, fmt.Errorf("begin save score: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `
+INSERT OR IGNORE INTO material_selections (
+	material_id, interest_id, status, created_at, updated_at
+) VALUES (?, ?, 'pending', ?, ?)`,
+		materialID, interestID, ts, ts,
+	); err != nil {
+		return domain.MaterialSelection{}, fmt.Errorf("ensure selection row: %w", err)
+	}
+
+	if attempt == 1 {
+		if _, err := tx.ExecContext(ctx, `
+UPDATE material_selections
+SET score1 = ?, score1_reason = ?, updated_at = ?
+WHERE material_id = ? AND interest_id = ?`,
+			score, reason, ts, materialID, interestID,
+		); err != nil {
+			return domain.MaterialSelection{}, fmt.Errorf("update score1: %w", err)
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `
+UPDATE material_selections
+SET score2 = ?, score2_reason = ?, updated_at = ?
+WHERE material_id = ? AND interest_id = ?`,
+			score, reason, ts, materialID, interestID,
+		); err != nil {
+			return domain.MaterialSelection{}, fmt.Errorf("update score2: %w", err)
+		}
+	}
+
+	var s1, s2 sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `
+SELECT score1, score2 FROM material_selections WHERE material_id = ? AND interest_id = ?`,
+		materialID, interestID,
+	).Scan(&s1, &s2); err != nil {
+		return domain.MaterialSelection{}, fmt.Errorf("read scores in tx: %w", err)
+	}
+
+	if s1.Valid && s2.Valid {
+		sum := int(s1.Int64 + s2.Int64)
+		avg := float64(sum) / 2.0
+		nextStatus := string(domain.SelectionStatusRejected)
+		if sum >= 2*threshold {
+			nextStatus = string(domain.SelectionStatusScored)
+		}
+		if _, err := tx.ExecContext(ctx, `
+UPDATE material_selections
+SET average_score = ?, threshold_applied = ?, selected = 0, status = ?, updated_at = ?
+WHERE material_id = ? AND interest_id = ?`,
+			avg, threshold, nextStatus, ts, materialID, interestID,
+		); err != nil {
+			return domain.MaterialSelection{}, fmt.Errorf("finalize score evaluation: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return domain.MaterialSelection{}, fmt.Errorf("commit score attempt: %w", err)
+	}
+	return s.GetSelection(ctx, materialID, interestID)
+}
+
+// SaveSelectionWriting stores the generated Chinese title, answer-first summary, and selection reason,
+// promoting the record to an active 精选 (selected=1, status='selected').
+func (s *Store) SaveSelectionWriting(
+	ctx context.Context,
+	materialID, interestID int64,
+	zhTitle, zhSummary, selectionReason string,
+	now time.Time,
+) (domain.MaterialSelection, error) {
+	ts := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
+	res, err := s.db.ExecContext(ctx, `
+UPDATE material_selections
+SET zh_title = ?, zh_summary = ?, selection_reason = ?, selected = 1, status = 'selected', updated_at = ?
+WHERE material_id = ? AND interest_id = ?`,
+		zhTitle, zhSummary, selectionReason, ts, materialID, interestID,
+	)
+	if err != nil {
+		return domain.MaterialSelection{}, fmt.Errorf("save selection writing (%d,%d): %w", materialID, interestID, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return domain.MaterialSelection{}, err
+	}
+	if affected == 0 {
+		return domain.MaterialSelection{}, ErrNotFound
+	}
+	return s.GetSelection(ctx, materialID, interestID)
+}

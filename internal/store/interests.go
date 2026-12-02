@@ -115,6 +115,54 @@ FROM interests WHERE id = ?`, id)
 	return item, err
 }
 
+// ListEnabledInterests returns enabled 关注领域 for reading pages.
+// When ownerView is false (访客), SQL strictly restricts results to visibility = 'public'.
+func (s *Store) ListEnabledInterests(ctx context.Context, ownerView bool) ([]domain.Interest, error) {
+	query := `
+SELECT id, name, slug, visibility, selection_mode, selection_prompt,
+       threshold_tier1, threshold_tier2, threshold_tier3, enabled, created_at, updated_at
+FROM interests
+WHERE enabled = 1`
+	if !ownerView {
+		query += ` AND visibility = 'public'`
+	}
+	query += ` ORDER BY id ASC`
+
+	rows, err := s.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("list enabled interests: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.Interest{}
+	for rows.Next() {
+		item, err := scanInterest(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// GetInterestBySlug loads a 关注领域 by slug with SQL-enforced visibility isolation for 访客.
+func (s *Store) GetInterestBySlug(ctx context.Context, slug string, ownerView bool) (domain.Interest, error) {
+	query := `
+SELECT id, name, slug, visibility, selection_mode, selection_prompt,
+       threshold_tier1, threshold_tier2, threshold_tier3, enabled, created_at, updated_at
+FROM interests
+WHERE slug = ?`
+	if !ownerView {
+		query += ` AND enabled = 1 AND visibility = 'public'`
+	}
+	row := s.db.QueryRowContext(ctx, query, slug)
+	item, err := scanInterest(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Interest{}, ErrNotFound
+	}
+	return item, err
+}
+
 // DeleteInterest removes a 关注领域 by ID.
 func (s *Store) DeleteInterest(ctx context.Context, id int64) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM interests WHERE id = ?`, id)

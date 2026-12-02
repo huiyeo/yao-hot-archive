@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -8,24 +9,32 @@ import (
 
 	"github.com/huiyeo/yao-hot/internal/auth"
 	"github.com/huiyeo/yao-hot/internal/clock"
+	"github.com/huiyeo/yao-hot/internal/domain"
 	"github.com/huiyeo/yao-hot/internal/ingest"
 	"github.com/huiyeo/yao-hot/internal/store"
 )
 
 const maxJSONBodyBytes int64 = 1 << 20 // 1 MiB cap for admin JSON payloads (ADR-0003)
 
+// PipelineRunner exposes the per-item selection queue trigger and synchronous drain boundary.
+type PipelineRunner interface {
+	Trigger()
+	ProcessPending(ctx context.Context) (domain.PipelineRunSummary, error)
+}
+
 // Server wires HTTP routes for public reading pages and owner admin management.
 type Server struct {
 	store     *store.Store
 	auth      *auth.Manager
 	collector *ingest.Collector
+	pipeline  PipelineRunner
 	clk       clock.Clock
 	tmpl      *templates
 	mux       *http.ServeMux
 }
 
 // NewServer constructs a configured HTTP handler for yao-hot.
-func NewServer(st *store.Store, am *auth.Manager, collector *ingest.Collector, clk clock.Clock) (*Server, error) {
+func NewServer(st *store.Store, am *auth.Manager, collector *ingest.Collector, pipeline PipelineRunner, clk clock.Clock) (*Server, error) {
 	tmpl, err := loadTemplates()
 	if err != nil {
 		return nil, err
@@ -34,6 +43,7 @@ func NewServer(st *store.Store, am *auth.Manager, collector *ingest.Collector, c
 		store:     st,
 		auth:      am,
 		collector: collector,
+		pipeline:  pipeline,
 		clk:       clk,
 		tmpl:      tmpl,
 		mux:       http.NewServeMux(),
@@ -48,7 +58,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) registerRoutes() {
-	s.mux.HandleFunc("GET /{$}", s.handleHomeRedirect)
+	s.mux.HandleFunc("GET /{$}", s.handleHomePage)
+	s.mux.HandleFunc("GET /interests/{slug}", s.handleInterestPage)
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.HandleFunc("GET /materials", s.handleMaterialsPage)
 
@@ -56,6 +67,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /admin/login", s.handleLoginSubmit)
 	s.mux.HandleFunc("POST /admin/logout", s.handleLogout)
 	s.mux.HandleFunc("GET /admin", s.requireOwnerPage(s.handleAdminPage))
+	s.mux.HandleFunc("GET /admin/diagnostics", s.requireOwnerPage(s.handleDiagnosticsPage))
 	s.mux.HandleFunc("POST /admin/interests", s.requireOwnerPage(s.handleCreateInterestForm))
 
 	s.mux.HandleFunc("GET /admin/api/interests", s.requireOwnerAPI(s.handleListInterests))
@@ -69,6 +81,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /admin/api/sources/preview", s.requireOwnerAPI(s.handlePreviewSourceAPI))
 	s.mux.HandleFunc("POST /admin/api/sources/{id}/collect", s.requireOwnerAPI(s.handleCollectSourceAPI))
 	s.mux.HandleFunc("POST /admin/sources/{id}/collect", s.requireOwnerPage(s.handleCollectSourceForm))
+
+	s.mux.HandleFunc("GET /admin/api/models", s.requireOwnerAPI(s.handleListModelsAPI))
+	s.mux.HandleFunc("PUT /admin/api/models/{step}", s.requireOwnerAPI(s.handleUpdateModelAPI))
+	s.mux.HandleFunc("GET /admin/api/budget", s.requireOwnerAPI(s.handleGetBudgetAPI))
+	s.mux.HandleFunc("PUT /admin/api/budget", s.requireOwnerAPI(s.handleUpdateBudgetAPI))
+	s.mux.HandleFunc("POST /admin/api/pipeline/run", s.requireOwnerAPI(s.handleRunPipelineAPI))
+	s.mux.HandleFunc("GET /admin/api/diagnostics", s.requireOwnerAPI(s.handleListDiagnosticsAPI))
+	s.mux.HandleFunc("GET /admin/api/diagnostics/{id}", s.requireOwnerAPI(s.handleGetDiagnosticAPI))
 
 	s.mux.HandleFunc("POST /api/push", s.handleExternalPushAPI)
 }
@@ -91,10 +111,6 @@ func (s *Server) requireOwnerAPI(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
-}
-
-func (s *Server) handleHomeRedirect(w http.ResponseWriter, r *http.Request) {
-	http.Redirect(w, r, "/materials", http.StatusSeeOther)
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
@@ -173,6 +189,20 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "load sources failed", http.StatusInternalServerError)
 		return
 	}
+	modelCfgs, err := s.store.ListModelConfigs(r.Context())
+	if err != nil {
+		http.Error(w, "load model configs failed", http.StatusInternalServerError)
+		return
+	}
+	modelViews := make([]domain.ModelStepConfigView, 0, len(modelCfgs))
+	for _, cfg := range modelCfgs {
+		modelViews = append(modelViews, cfg.View())
+	}
+	budget, err := s.store.GetBudgetStatus(r.Context(), s.clk.Now())
+	if err != nil {
+		http.Error(w, "load budget status failed", http.StatusInternalServerError)
+		return
+	}
 	interestNames := make(map[int64]string, len(interests))
 	for _, it := range interests {
 		interestNames[it.ID] = it.Name
@@ -184,6 +214,8 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		"Interests":     interests,
 		"InterestNames": interestNames,
 		"Sources":       sources,
+		"Models":        modelViews,
+		"Budget":        budget,
 	})
 }
 

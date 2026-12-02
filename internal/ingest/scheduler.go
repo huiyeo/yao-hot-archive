@@ -18,6 +18,7 @@ type Scheduler struct {
 	store     *store.Store
 	collector *Collector
 	clk       clock.Clock
+	onTick    func()
 
 	mu     sync.Mutex
 	cancel context.CancelFunc
@@ -25,7 +26,7 @@ type Scheduler struct {
 }
 
 // NewScheduler creates a built-in collection scheduler.
-func NewScheduler(st *store.Store, collector *Collector, clk clock.Clock) *Scheduler {
+func NewScheduler(st *store.Store, collector *Collector, clk clock.Clock, onTick func()) *Scheduler {
 	if clk == nil {
 		clk = clock.RealClock{}
 	}
@@ -33,6 +34,7 @@ func NewScheduler(st *store.Store, collector *Collector, clk clock.Clock) *Sched
 		store:     st,
 		collector: collector,
 		clk:       clk,
+		onTick:    onTick,
 	}
 }
 
@@ -106,6 +108,9 @@ func (s *Scheduler) Start(ctx context.Context, pollInterval time.Duration) {
 	go func() {
 		defer s.wg.Done()
 		_ = s.RunDue(runCtx)
+		if s.onTick != nil {
+			s.onTick()
+		}
 
 		ticker := time.NewTicker(pollInterval)
 		defer ticker.Stop()
@@ -116,6 +121,9 @@ func (s *Scheduler) Start(ctx context.Context, pollInterval time.Duration) {
 				return
 			case <-ticker.C:
 				_ = s.RunDue(runCtx)
+				if s.onTick != nil {
+					s.onTick()
+				}
 			}
 		}
 	}()

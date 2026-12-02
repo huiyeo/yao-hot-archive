@@ -9,6 +9,8 @@ import (
 	"github.com/huiyeo/yao-hot/internal/auth"
 	"github.com/huiyeo/yao-hot/internal/clock"
 	"github.com/huiyeo/yao-hot/internal/ingest"
+	"github.com/huiyeo/yao-hot/internal/llm"
+	"github.com/huiyeo/yao-hot/internal/pipeline"
 	"github.com/huiyeo/yao-hot/internal/store"
 	"github.com/huiyeo/yao-hot/internal/web"
 )
@@ -32,6 +34,7 @@ type App struct {
 	store     *store.Store
 	collector *ingest.Collector
 	scheduler *ingest.Scheduler
+	pipeline  *pipeline.Processor
 	handler   http.Handler
 }
 
@@ -54,15 +57,21 @@ func New(cfg Config) (*App, error) {
 		return nil, err
 	}
 
+	gateway := llm.NewGateway(cfg.HTTPClient, st, cfg.Clock)
+	proc := pipeline.NewProcessor(st, gateway, cfg.Clock)
+	proc.Start(context.Background())
+
 	collector := ingest.NewCollector(cfg.HTTPClient, st, cfg.Clock, ingest.CollectorOptions{
-		MaxBodyBytes:      cfg.MaxResponseBody,
-		MaxConcurrency:    cfg.MaxFetchConcurrency,
-		JinaReaderBaseURL: cfg.JinaReaderBaseURL,
-		JinaAPIKey:        cfg.JinaAPIKey,
+		MaxBodyBytes:        cfg.MaxResponseBody,
+		MaxConcurrency:      cfg.MaxFetchConcurrency,
+		JinaReaderBaseURL:   cfg.JinaReaderBaseURL,
+		JinaAPIKey:          cfg.JinaAPIKey,
+		OnMaterialsInserted: proc.Trigger,
 	})
-	scheduler := ingest.NewScheduler(st, collector, cfg.Clock)
-	webServer, err := web.NewServer(st, authMgr, collector, cfg.Clock)
+	scheduler := ingest.NewScheduler(st, collector, cfg.Clock, proc.Trigger)
+	webServer, err := web.NewServer(st, authMgr, collector, proc, cfg.Clock)
 	if err != nil {
+		proc.Stop()
 		_ = st.Close()
 		return nil, err
 	}
@@ -71,6 +80,7 @@ func New(cfg Config) (*App, error) {
 		store:     st,
 		collector: collector,
 		scheduler: scheduler,
+		pipeline:  proc,
 		handler:   webServer,
 	}, nil
 }
@@ -92,10 +102,13 @@ func (a *App) JournalMode() (string, error) {
 	return a.store.JournalMode(context.Background())
 }
 
-// Close cleanly shuts down background schedulers and database connections.
+// Close cleanly shuts down background schedulers, pipeline workers, and database connections.
 func (a *App) Close() error {
 	if a.scheduler != nil {
 		a.scheduler.Stop()
+	}
+	if a.pipeline != nil {
+		a.pipeline.Stop()
 	}
 	if a.store == nil {
 		return nil

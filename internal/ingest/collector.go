@@ -33,10 +33,11 @@ var (
 
 // CollectorOptions configures resource limits and external endpoint seams for Collector.
 type CollectorOptions struct {
-	MaxBodyBytes      int64
-	MaxConcurrency    int
-	JinaReaderBaseURL string
-	JinaAPIKey        string
+	MaxBodyBytes        int64
+	MaxConcurrency      int
+	JinaReaderBaseURL   string
+	JinaAPIKey          string
+	OnMaterialsInserted func()
 }
 
 type fetchOptions struct {
@@ -53,6 +54,7 @@ type Collector struct {
 	maxBodyBytes int64
 	jinaBaseURL  string
 	jinaAPIKey   string
+	onInserted   func()
 	sem          chan struct{}
 
 	activeMu sync.Mutex
@@ -87,6 +89,7 @@ func NewCollector(httpClient *http.Client, st *store.Store, clk clock.Clock, opt
 		maxBodyBytes: opts.MaxBodyBytes,
 		jinaBaseURL:  jinaBase,
 		jinaAPIKey:   strings.TrimSpace(opts.JinaAPIKey),
+		onInserted:   opts.OnMaterialsInserted,
 		sem:          make(chan struct{}, opts.MaxConcurrency),
 		active:       make(map[int64]bool),
 		pushLocks:    make(map[int64]*sync.Mutex),
@@ -256,6 +259,9 @@ func (c *Collector) collectCandidates(
 		}
 	}
 
+	if result.Inserted > 0 && c.onInserted != nil {
+		c.onInserted()
+	}
 	if firstItemErr != nil {
 		if result.Inserted == 0 && result.Duplicate == 0 && result.SkippedByLimit == 0 {
 			return result, "", firstItemErr

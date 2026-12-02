@@ -66,6 +66,7 @@
     .badge-public { background: var(--green-soft); color: var(--green); border-color: transparent; }
     .badge-private { background: var(--purple-soft); color: var(--purple); border-color: transparent; }
     .badge-accent { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+    .badge-danger { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
     .btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 6px;
       padding: 8px 14px; border-radius: 10px; border: 1px solid var(--border);
@@ -90,19 +91,67 @@
     details.edit-box { margin-top: 8px; }
     details.edit-box summary { cursor: pointer; font-size: 12px; color: var(--accent); user-select: none; }
     details.edit-box form { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+    .board-stage { display: flex; flex-direction: column; gap: 16px; }
+    .focus-banner { background: linear-gradient(180deg, #ffffff 0%, #fafbff 100%); }
+    .bento-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; align-items: start; }
+    @media (max-width: 520px) { .bento-grid { grid-template-columns: 1fr; } }
+    .bento-column { display: flex; flex-direction: column; gap: 12px; }
+    .column-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+    .selection-list { display: flex; flex-direction: column; gap: 10px; }
+    .selection-card {
+      display: flex; flex-direction: column; gap: 8px; padding: 12px 14px;
+      border-radius: 12px; border: 1px solid var(--border); background: var(--subtle);
+      transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 95ms ease-out;
+    }
+    .selection-card:hover { transform: translateY(-2px); }
+    .selection-title { margin: 0; font-size: 15px; line-height: 1.45; font-weight: 600; }
+    .selection-summary { margin: 0; font-size: 13px; color: var(--secondary); line-height: 1.6; }
+    .badge-score { background: var(--accent-soft); color: var(--accent); border-color: transparent; font-weight: 600; }
+    .interest-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px;
+      font-size: 12px; font-weight: 500; color: var(--secondary); background: var(--subtle);
+      border: 1px solid var(--border);
+      transition: transform 160ms cubic-bezier(0.34, 1.32, 0.64, 1), opacity 90ms ease-out, background-color 140ms ease;
+    }
+    .pill:hover { background: var(--hover); color: var(--ink); text-decoration: none; transform: scale(1.03); }
+    .pill-active { background: var(--accent-soft); color: var(--accent); border-color: transparent; font-weight: 600; }
+    .pill-dot { width: 6px; height: 6px; border-radius: 999px; }
+    .dot-public { background: var(--green); }
+    .dot-private { background: var(--purple); }
+    .reason-accordion { margin-top: 2px; }
+    .reason-accordion summary { cursor: pointer; font-size: 12px; color: var(--accent); user-select: none; }
+    .reason-accordion[open] .reason-body { animation: panel-reveal 190ms cubic-bezier(0.34, 1.12, 0.64, 1) both; }
+    .reason-body {
+      margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface);
+      border: 1px solid var(--border); font-size: 12px; color: var(--secondary);
+      transform-origin: top left;
+    }
+    .reason-box {
+      padding: 8px 10px; border-radius: 10px; background: var(--surface);
+      border: 1px solid var(--border); font-size: 12px; color: var(--secondary);
+    }
+    .empty-col { padding: 18px 12px; text-align: center; border-radius: 12px; background: var(--subtle); border: 1px dashed var(--border); }
+    @keyframes panel-reveal {
+      0% { opacity: 0; transform: scaleY(0.94) translateY(-4px); }
+      48% { opacity: 1; }
+      100% { opacity: 1; transform: scaleY(1) translateY(0); }
+    }
   </style>
 </head>
 <body>
   <div class="container">
     <header class="topbar">
-      <a class="brand" href="/materials">
+      <a class="brand" href="/">
         <span class="brand-mark">YH</span>
         <span>yao-hot</span>
       </a>
       <nav class="nav">
+        <a href="/" class="{{if eq .ActiveNav "home"}}active{{end}}">首页精选</a>
         <a href="/materials" class="{{if eq .ActiveNav "materials"}}active{{end}}">全部资料</a>
         {{if .IsOwner}}
           <a href="/admin" class="{{if eq .ActiveNav "admin"}}active{{end}}">站主后台</a>
+          <a href="/admin/diagnostics" class="{{if eq .ActiveNav "diagnostics"}}active{{end}}">内容诊断</a>
           <form method="post" action="/admin/logout" style="display:inline;margin:0;">
             <button type="submit">退出登录</button>
           </form>

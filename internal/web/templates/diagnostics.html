@@ -1,0 +1,153 @@
+{{define "content"}}
+<div style="display:flex;flex-direction:column;gap:16px;">
+  <div class="card" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+    <div>
+      <h1 style="margin:0;font-size:20px;">内容诊断</h1>
+      <p class="muted" style="margin:4px 0 0;">查看每条资料的预筛结论、盲评两次原始分、门槛判定、中文写作结果与分步骤模型花费</p>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+      <span class="badge mono">{{.Budget.Month}} 累计 ${{printf "%.4f" .Budget.SpentUSD}} / ${{printf "%.2f" .Budget.MonthlyLimitUSD}}</span>
+      {{if .Budget.Tripped}}
+        <span class="badge badge-danger">预算熔断中</span>
+      {{else}}
+        <span class="badge badge-public">预算正常</span>
+      {{end}}
+      <button class="btn btn-primary btn-sm" type="button" onclick="runPipelineNow(this)">立即处理待评队列</button>
+    </div>
+  </div>
+
+  {{if .Diagnostics}}
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      {{range .Diagnostics}}
+        <article class="card" style="display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:8px;">
+            <div style="min-width:0;flex:1;">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:4px;">
+                <span class="badge mono">#{{.Material.ID}}</span>
+                <span class="badge">{{.Material.SourceName}}</span>
+                <span class="badge">{{.Material.SourceTier.Label}}</span>
+                {{range .Material.Interests}}
+                  <span class="badge {{if eq .Visibility "public"}}badge-public{{else}}badge-private{{end}}">{{.Name}}</span>
+                {{end}}
+              </div>
+              <h2 style="margin:0;font-size:16px;line-height:1.4;">
+                {{if .Material.URL}}
+                  <a href="{{.Material.URL}}" target="_blank" rel="noopener noreferrer" style="color:var(--ink);">{{.Material.Title}}</a>
+                {{else}}
+                  {{.Material.Title}}
+                {{end}}
+              </h2>
+              <div class="muted mono" style="margin-top:2px;">
+                发布：{{.Material.PublishedAt.Format "2006-01-02 15:04"}} · 采集：{{.Material.CollectedAt.Format "2006-01-02 15:04"}}
+              </div>
+            </div>
+            <div style="text-align:right;">
+              <div class="mono" style="font-weight:600;font-size:14px;">花费 ${{printf "%.6f" .TotalCostUSD}}</div>
+              <div class="muted mono">Token：入 {{.TotalInputTok}} / 出 {{.TotalOutputTok}}</div>
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;">
+            <div style="padding:10px;border-radius:10px;background:var(--subtle);border:1px solid var(--border);">
+              <strong style="display:block;font-size:13px;margin-bottom:6px;">预筛结论</strong>
+              {{if .Prescreens}}
+                <div style="display:flex;flex-direction:column;gap:6px;font-size:12px;">
+                  {{range .Prescreens}}
+                    <div>
+                      <span class="badge {{if eq .Verdict "PASS"}}badge-public{{else if eq .Verdict "BLOCK"}}badge-danger{{else}}badge-accent{{end}}">{{.Verdict}}</span>
+                      <strong>{{.InterestName}}</strong>
+                      {{if .Reason}}<span class="muted"> — {{.Reason}}</span>{{end}}
+                    </div>
+                  {{end}}
+                </div>
+              {{else}}
+                <div class="muted">尚未预筛</div>
+              {{end}}
+            </div>
+
+            <div style="padding:10px;border-radius:10px;background:var(--subtle);border:1px solid var(--border);">
+              <strong style="display:block;font-size:13px;margin-bottom:6px;">盲评两次原始分与精选判定</strong>
+              {{if .Selections}}
+                <div style="display:flex;flex-direction:column;gap:8px;font-size:12px;">
+                  {{range .Selections}}
+                    <div style="padding-bottom:6px;border-bottom:1px dashed var(--border);">
+                      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                        <strong>{{.InterestName}}</strong>
+                        <span class="badge {{if .Selected}}badge-public{{else if eq .Status "rejected"}}badge-danger{{else}}badge-accent{{end}}">{{.Status.Label}}</span>
+                      </div>
+                      <div class="mono" style="margin-top:4px;">
+                        第一次：{{if .Score1}}{{.Score1}}{{else}}-{{end}} ·
+                        第二次：{{if .Score2}}{{.Score2}}{{else}}-{{end}} ·
+                        均值：{{printf "%.1f" .AverageScore}} ·
+                        门槛：{{.ThresholdApplied}}
+                      </div>
+                      {{if .ZhTitle}}
+                        <div style="margin-top:4px;"><strong>中文标题：</strong>{{.ZhTitle}}</div>
+                      {{end}}
+                      {{if .ZhSummary}}
+                        <div class="muted" style="margin-top:2px;">摘要：{{.ZhSummary}}</div>
+                      {{end}}
+                      {{if .SelectionReason}}
+                        <div class="muted" style="margin-top:2px;">入选理由：{{.SelectionReason}}</div>
+                      {{end}}
+                    </div>
+                  {{end}}
+                </div>
+              {{else}}
+                <div class="muted">无评分记录</div>
+              {{end}}
+            </div>
+          </div>
+
+          {{if .UsageLogs}}
+            <details class="edit-box">
+              <summary>展开单条资料调用花费明细（共 {{len .UsageLogs}} 次）</summary>
+              <div style="margin-top:8px;overflow-x:auto;">
+                <table style="width:100%;border-collapse:collapse;font-size:12px;">
+                  <thead>
+                    <tr style="text-align:left;border-bottom:1px solid var(--border);color:var(--muted);">
+                      <th style="padding:4px 6px;">步骤</th>
+                      <th style="padding:4px 6px;">关注领域</th>
+                      <th style="padding:4px 6px;">次序</th>
+                      <th style="padding:4px 6px;">模型</th>
+                      <th style="padding:4px 6px;">输入 / 输出 Token</th>
+                      <th style="padding:4px 6px;">花费</th>
+                    </tr>
+                  </thead>
+                  <tbody class="mono">
+                    {{range .UsageLogs}}
+                      <tr style="border-bottom:1px solid var(--border);">
+                        <td style="padding:4px 6px;">{{.Step.Label}}</td>
+                        <td style="padding:4px 6px;">{{if .InterestName}}{{.InterestName}}{{else}}多领域{{end}}</td>
+                        <td style="padding:4px 6px;">第 {{.Attempt}} 次</td>
+                        <td style="padding:4px 6px;">{{.Model}}</td>
+                        <td style="padding:4px 6px;">{{.InputTokens}} / {{.OutputTokens}}</td>
+                        <td style="padding:4px 6px;">${{printf "%.6f" .CostUSD}}</td>
+                      </tr>
+                    {{end}}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          {{end}}
+        </article>
+      {{end}}
+    </div>
+  {{else}}
+    <div class="card"><p class="muted" style="margin:0;">暂无已采集资料可供诊断。</p></div>
+  {{end}}
+</div>
+<script>
+  async function runPipelineNow(btn) {
+    btn.disabled = true;
+    btn.textContent = '处理中…';
+    try {
+      var res = await fetch('/admin/api/pipeline/run', { method: 'POST' });
+      if (res.ok) { window.location.reload(); }
+      else { var d = await res.json(); alert('执行失败：' + (d.error || res.status)); }
+    } finally {
+      btn.disabled = false;
+    }
+  }
+</script>
+{{end}}

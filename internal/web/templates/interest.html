@@ -1,0 +1,62 @@
+{{define "content"}}
+<div class="board-stage">
+  <section class="card focus-banner">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h1 style="margin:0;font-size:22px;">{{.Interest.Name}}</h1>
+          <span class="badge badge-accent">{{.Interest.SelectionMode.Label}}</span>
+          {{if .IsOwner}}
+            <span class="badge {{if eq .Interest.Visibility "public"}}badge-public{{else}}badge-private{{end}}">{{.Interest.Visibility.Label}}</span>
+          {{end}}
+          <span class="badge mono">共 {{len .Cards}} 条精选</span>
+        </div>
+        {{if .Interest.SelectionPrompt}}
+          <p class="muted" style="margin:6px 0 0;">精选标准：{{.Interest.SelectionPrompt}}</p>
+        {{end}}
+      </div>
+      <div class="interest-pills">
+        <a class="pill" href="/">← 返回看板</a>
+        {{range .Interests}}
+          <a class="pill {{if eq .Slug $.Interest.Slug}}pill-active{{end}}" href="/interests/{{.Slug}}">{{.Name}}</a>
+        {{end}}
+      </div>
+    </div>
+  </section>
+
+  {{if .Cards}}
+    <div class="grid-2">
+      {{range .Cards}}
+        <article class="card selection-card" style="padding:16px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span class="badge badge-score mono">均分 {{printf "%.1f" .AverageScore}}</span>
+              <span class="badge">{{.SourceTier.Label}}</span>
+            </div>
+            <span class="muted mono">{{.PublishedAt.Format "2006-01-02 15:04"}}</span>
+          </div>
+          <h2 class="selection-title" style="font-size:17px;">
+            {{if .URL}}
+              <a href="{{.URL}}" target="_blank" rel="noopener noreferrer" style="color:var(--ink);">{{.ZhTitle}}</a>
+            {{else}}
+              {{.ZhTitle}}
+            {{end}}
+          </h2>
+          <p class="selection-summary">{{.ZhSummary}}</p>
+          <div class="reason-box">
+            <strong>入选理由：</strong>{{.SelectionReason}}
+          </div>
+          <div class="muted" style="margin-top:auto;padding-top:8px;border-top:1px solid var(--border);display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span>{{.SourceName}}</span>
+            <span>原标题：{{.OriginalTitle}}</span>
+          </div>
+        </article>
+      {{end}}
+    </div>
+  {{else}}
+    <div class="card">
+      <p class="muted" style="margin:0;">「{{.Interest.Name}}」关注领域暂未产出精选。</p>
+    </div>
+  {{end}}
+</div>
+{{end}}

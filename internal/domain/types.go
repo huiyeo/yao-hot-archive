@@ -149,6 +149,18 @@ type Interest struct {
 	UpdatedAt       time.Time     `json:"updated_at"`
 }
 
+// ThresholdForTier returns the configured selection threshold for the given 信源等级.
+func (it Interest) ThresholdForTier(tier SourceTier) int {
+	switch tier {
+	case SourceTierOfficial:
+		return it.ThresholdTier1
+	case SourceTierSemiOfficial:
+		return it.ThresholdTier2
+	default:
+		return it.ThresholdTier3
+	}
+}
+
 // InterestSummary is a lightweight reference to a 关注领域 shown on 资料 cards.
 type InterestSummary struct {
 	ID         int64      `json:"id"`

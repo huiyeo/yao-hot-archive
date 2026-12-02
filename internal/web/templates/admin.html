@@ -2,7 +2,109 @@
 <div style="display:flex;flex-direction:column;gap:16px;">
   <div class="card">
     <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
-      <h1 style="margin:0;font-size:18px;">关注领域</h1>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <h1 style="margin:0;font-size:18px;">预算熔断与月度花费</h1>
+        <span class="badge mono">{{.Budget.Month}}（北京时间自然月）</span>
+        {{if .Budget.Tripped}}
+          <span class="badge badge-danger">已触发预算熔断</span>
+        {{else}}
+          <span class="badge badge-public">运行正常</span>
+        {{end}}
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <a class="btn btn-sm" href="/admin/diagnostics">查看内容诊断</a>
+        <button class="btn btn-primary btn-sm" type="button" onclick="runPipelineQueue(this)">立即处理待评队列</button>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div style="padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--subtle);">
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px;">
+          <div>
+            <div class="muted">本月累计花费</div>
+            <div class="mono" style="font-size:18px;font-weight:700;">${{printf "%.4f" .Budget.SpentUSD}}</div>
+          </div>
+          <div>
+            <div class="muted">月度硬上限</div>
+            <div class="mono" style="font-size:18px;font-weight:700;">${{printf "%.2f" .Budget.MonthlyLimitUSD}}</div>
+          </div>
+          <div>
+            <div class="muted">剩余可用预算</div>
+            <div class="mono" style="font-size:18px;font-weight:700;">${{printf "%.4f" .Budget.RemainingUSD}}</div>
+          </div>
+        </div>
+        {{if .Budget.Tripped}}
+          <div class="alert-err" style="margin-bottom:10px;">
+            当前处于预算熔断状态：新资料采集继续入库，但一切付费模型调用已暂停。调高月度上限或等待下月北京时间 1 日 00:00 将自动解除并恢复处理。
+          </div>
+        {{end}}
+        <form onsubmit="updateMonthlyBudget(event)" style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap;">
+          <div class="field" style="margin:0;flex:1;min-width:160px;">
+            <label>调整月度费用上限（美元，调高可解除预算熔断）</label>
+            <input class="input mono" type="number" step="0.01" min="0.01" name="monthly_limit_usd" value="{{printf "%.2f" .Budget.MonthlyLimitUSD}}" required />
+          </div>
+          <button class="btn btn-primary" type="submit">保存上限</button>
+        </form>
+      </div>
+      <div style="padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--subtle);">
+        <strong style="display:block;font-size:13px;margin-bottom:8px;">分步骤消耗明细（{{.Budget.Month}}）</strong>
+        <table style="width:100%;border-collapse:collapse;font-size:12px;">
+          <thead>
+            <tr style="text-align:left;border-bottom:1px solid var(--border);color:var(--muted);">
+              <th style="padding:4px 6px;">处理步骤</th>
+              <th style="padding:4px 6px;">调用次数</th>
+              <th style="padding:4px 6px;">输入 / 输出 Token</th>
+              <th style="padding:4px 6px;">花费</th>
+            </tr>
+          </thead>
+          <tbody class="mono">
+            {{range .Budget.StepBreakdown}}
+              <tr style="border-bottom:1px solid var(--border);">
+                <td style="padding:4px 6px;">{{.Label}}</td>
+                <td style="padding:4px 6px;">{{.Calls}}</td>
+                <td style="padding:4px 6px;">{{.InputTokens}} / {{.OutputTokens}}</td>
+                <td style="padding:4px 6px;">${{printf "%.4f" .CostUSD}}</td>
+              </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
+      <h2 style="margin:0;font-size:18px;">模型网关配置（OpenAI 兼容接口）</h2>
+      <span class="muted">按处理步骤独立配置地址、模型名称、密钥与输入/输出单价（美元 / 百万 Token）</span>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;">
+      {{range .Models}}
+        <form onsubmit="saveModelConfig(event, '{{.Step}}')" style="padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--subtle);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
+            <strong>{{.Label}} <span class="muted mono">({{.Step}})</span></strong>
+            {{if .APIKeySet}}<span class="badge badge-public">密钥已配置 {{.APIKeyMasked}}</span>{{else}}<span class="badge">未设密钥</span>{{end}}
+          </div>
+          <div class="field"><label>接口地址（Base URL）</label><input class="input mono" name="base_url" value="{{.BaseURL}}" placeholder="https://api.openai.com/v1" /></div>
+          <div class="field"><label>模型名称</label><input class="input mono" name="model" value="{{.Model}}" placeholder="如：gpt-4o-mini" /></div>
+          <div class="field"><label>API 密钥（留空保留原密钥）</label><input class="input mono" type="password" name="api_key" placeholder="{{if .APIKeySet}}已保存，留空保持不变{{else}}sk-...{{end}}" /></div>
+          <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:10px;">
+            <div><label class="muted">输入单价 ($/1M)</label><input class="input mono" type="number" step="0.0001" min="0" name="input_price_per_1m" value="{{.InputPricePer1M}}" /></div>
+            <div><label class="muted">输出单价 ($/1M)</label><input class="input mono" type="number" step="0.0001" min="0" name="output_price_per_1m" value="{{.OutputPricePer1M}}" /></div>
+          </div>
+          <div class="field">
+            <label style="display:inline-flex;align-items:center;gap:6px;">
+              <input type="checkbox" name="enabled" {{if .Enabled}}checked{{end}} />
+              <span>启用该步骤模型</span>
+            </label>
+          </div>
+          <button class="btn btn-primary btn-sm" type="submit">保存{{.Label}}配置</button>
+        </form>
+      {{end}}
+    </div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
+      <h2 style="margin:0;font-size:18px;">关注领域</h2>
       <span class="muted">新建默认私密 · 支持逐条评分 / 热度驱动</span>
     </div>
     <div class="grid-2">
@@ -481,6 +583,48 @@
     });
     if (res.ok) { window.location.reload(); }
     else { var d = await res.json(); alert('保存失败：' + (d.error || res.status)); }
+  }
+  async function saveModelConfig(e, step) {
+    e.preventDefault();
+    var fd = new FormData(e.target);
+    var enabledEl = e.target.querySelector('input[name="enabled"]');
+    var payload = {
+      base_url: String(fd.get('base_url') || '').trim(),
+      model: String(fd.get('model') || '').trim(),
+      api_key: String(fd.get('api_key') || '').trim(),
+      input_price_per_1m: Number(fd.get('input_price_per_1m') || 0),
+      output_price_per_1m: Number(fd.get('output_price_per_1m') || 0),
+      enabled: !!(enabledEl && enabledEl.checked)
+    };
+    var res = await fetch('/admin/api/models/' + encodeURIComponent(step), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (res.ok) { window.location.reload(); }
+    else { var d = await res.json(); alert('保存模型配置失败：' + (d.error || res.status)); }
+  }
+  async function updateMonthlyBudget(e) {
+    e.preventDefault();
+    var fd = new FormData(e.target);
+    var res = await fetch('/admin/api/budget', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ monthly_limit_usd: Number(fd.get('monthly_limit_usd') || 0) })
+    });
+    if (res.ok) { window.location.reload(); }
+    else { var d = await res.json(); alert('更新月度上限失败：' + (d.error || res.status)); }
+  }
+  async function runPipelineQueue(btn) {
+    btn.disabled = true;
+    btn.textContent = '处理中…';
+    try {
+      var res = await fetch('/admin/api/pipeline/run', { method: 'POST' });
+      if (res.ok) { window.location.reload(); }
+      else { var d = await res.json(); alert('执行失败：' + (d.error || res.status)); }
+    } finally {
+      btn.disabled = false;
+    }
   }
 </script>
 {{end}}

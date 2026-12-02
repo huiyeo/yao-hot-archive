@@ -1,0 +1,87 @@
+{{define "content"}}
+<div class="board-stage">
+  <section class="card focus-banner">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h1 style="margin:0;font-size:20px;letter-spacing:-0.01em;">多栏专栏看板</h1>
+          <span class="badge mono">{{.NowLabel}} 北京时间</span>
+          {{if .IsOwner}}
+            <span class="badge badge-private">站主全景视角</span>
+          {{else}}
+            <span class="badge badge-public">公开专栏视角</span>
+          {{end}}
+        </div>
+        <p class="muted" style="margin:6px 0 0;">
+          当前展示 {{len .Columns}} 个可见关注领域 · 共 {{.TotalSelected}} 条已入选精选（各关注领域独立精选，不做跨领域去重）
+        </p>
+      </div>
+      <div class="interest-pills">
+        {{range .Interests}}
+          <a class="pill" href="/interests/{{.Slug}}">
+            <span>{{.Name}}</span>
+            {{if $.IsOwner}}
+              <span class="pill-dot {{if eq .Visibility "public"}}dot-public{{else}}dot-private{{end}}"></span>
+            {{end}}
+          </a>
+        {{end}}
+      </div>
+    </div>
+  </section>
+
+  {{if .Columns}}
+    <section class="bento-grid">
+      {{range .Columns}}
+        <div class="card bento-column">
+          <div class="column-head">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <h2 style="margin:0;font-size:17px;">
+                <a href="/interests/{{.Interest.Slug}}" style="color:var(--ink);">{{.Interest.Name}}</a>
+              </h2>
+              <span class="badge badge-accent">{{.Interest.SelectionMode.Label}}</span>
+              {{if $.IsOwner}}
+                <span class="badge {{if eq .Interest.Visibility "public"}}badge-public{{else}}badge-private{{end}}">{{.Interest.Visibility.Label}}</span>
+              {{end}}
+            </div>
+            <a class="muted" href="/interests/{{.Interest.Slug}}" style="font-weight:500;">进入专栏 →</a>
+          </div>
+
+          {{if .Cards}}
+            <div class="selection-list">
+              {{range .Cards}}
+                <article class="selection-card">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                    <span class="badge badge-score mono">均分 {{printf "%.1f" .AverageScore}}</span>
+                    <span class="muted mono">{{.SourceName}} · {{.PublishedAt.Format "01-02 15:04"}}</span>
+                  </div>
+                  <h3 class="selection-title">
+                    {{if .URL}}
+                      <a href="{{.URL}}" target="_blank" rel="noopener noreferrer" style="color:var(--ink);">{{.ZhTitle}}</a>
+                    {{else}}
+                      {{.ZhTitle}}
+                    {{end}}
+                  </h3>
+                  <p class="selection-summary">{{.ZhSummary}}</p>
+                  <details class="reason-accordion">
+                    <summary>入选理由与原文信息</summary>
+                    <div class="reason-body">
+                      <div><strong>入选理由：</strong>{{.SelectionReason}}</div>
+                      <div class="muted" style="margin-top:4px;">原标题：{{.OriginalTitle}} · {{.SourceTier.Label}}</div>
+                    </div>
+                  </details>
+                </article>
+              {{end}}
+            </div>
+          {{else}}
+            <div class="empty-col muted">该关注领域暂未产出精选。</div>
+          {{end}}
+        </div>
+      {{end}}
+    </section>
+  {{else}}
+    <div class="card">
+      <p class="muted" style="margin:0;">当前可见范围内暂无已启用的关注领域。</p>
+    </div>
+  {{end}}
+</div>
+{{end}}
