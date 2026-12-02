@@ -60,6 +60,31 @@ func (s *Store) MaterialCanonicalURLExists(ctx context.Context, canonicalURL str
 	return exists > 0, nil
 }
 
+const materialSelectColumns = `
+m.id, m.source_id, src.name, src.tier,
+m.title, m.url, COALESCE(m.canonical_url, ''), m.content_fingerprint,
+m.body, m.published_at, m.collected_at`
+
+func scanMaterial(row scannable) (domain.Material, error) {
+	var (
+		m       domain.Material
+		tierInt int
+		pubText string
+		colText string
+	)
+	if err := row.Scan(
+		&m.ID, &m.SourceID, &m.SourceName, &tierInt,
+		&m.Title, &m.URL, &m.CanonicalURL, &m.ContentFingerprint,
+		&m.Body, &pubText, &colText,
+	); err != nil {
+		return domain.Material{}, err
+	}
+	m.SourceTier = domain.SourceTier(tierInt)
+	m.PublishedAt = parseTimestamp(pubText)
+	m.CollectedAt = parseTimestamp(colText)
+	return m, nil
+}
+
 // ListMaterials returns collected 资料 ordered by published_at DESC.
 // Visibility isolation is enforced in SQL: when ownerView is false (访客),
 // only materials mounted to at least one enabled public 关注领域 are returned,
@@ -70,9 +95,7 @@ func (s *Store) ListMaterials(ctx context.Context, ownerView bool, limit int) ([
 	}
 
 	query := `
-SELECT m.id, m.source_id, src.name, src.tier,
-       m.title, m.url, COALESCE(m.canonical_url, ''), m.content_fingerprint,
-       m.body, m.published_at, m.collected_at
+SELECT ` + materialSelectColumns + `
 FROM materials m
 JOIN sources src ON src.id = m.source_id`
 	if !ownerView {
@@ -98,22 +121,10 @@ LIMIT ?`
 
 	out := []domain.Material{}
 	for rows.Next() {
-		var (
-			m       domain.Material
-			tierInt int
-			pubText string
-			colText string
-		)
-		if err := rows.Scan(
-			&m.ID, &m.SourceID, &m.SourceName, &tierInt,
-			&m.Title, &m.URL, &m.CanonicalURL, &m.ContentFingerprint,
-			&m.Body, &pubText, &colText,
-		); err != nil {
+		m, err := scanMaterial(rows)
+		if err != nil {
 			return nil, err
 		}
-		m.SourceTier = domain.SourceTier(tierInt)
-		m.PublishedAt = parseTimestamp(pubText)
-		m.CollectedAt = parseTimestamp(colText)
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {

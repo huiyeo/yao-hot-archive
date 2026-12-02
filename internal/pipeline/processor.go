@@ -88,8 +88,18 @@ func (p *Processor) Trigger() {
 	}
 }
 
-// ProcessPending synchronously drains all pending per-item materials until the queue is empty,
-// a required model step is not configured, or the monthly budget circuit breaker trips.
+const pendingBatchSize = 200
+
+type stepOutcome int
+
+const (
+	outcomeContinue stepOutcome = iota
+	outcomeStopBatch
+	outcomeBudgetTripped
+)
+
+// ProcessPending synchronously drains all pending per-item materials in bounded batches until the queue
+// is empty, a required model step is not configured, or the monthly budget circuit breaker trips.
 func (p *Processor) ProcessPending(ctx context.Context) (domain.PipelineRunSummary, error) {
 	p.runMu.Lock()
 	defer p.runMu.Unlock()
@@ -105,50 +115,58 @@ func (p *Processor) ProcessPending(ctx context.Context) (domain.PipelineRunSumma
 		return summary, nil
 	}
 
-	pending, err := p.store.ListPendingPerItemMaterials(ctx, 200)
-	if err != nil {
-		return summary, err
-	}
-
-	for _, item := range pending {
-		if ctx.Err() != nil {
-			return summary, ctx.Err()
+	var afterID int64
+	for {
+		pending, err := p.store.ListPendingPerItemMaterials(ctx, afterID, pendingBatchSize)
+		if err != nil {
+			return summary, err
 		}
-		summary.ProcessedMaterials++
-
-		tripped, err := p.processMaterial(ctx, item, &summary)
-		if tripped {
-			summary.BudgetTripped = true
+		if len(pending) == 0 {
 			return summary, nil
 		}
-		if err != nil {
-			if errors.Is(err, llm.ErrModelNotConfigured) {
-				// Quietly wait until the owner configures the required step model.
+
+		for _, item := range pending {
+			if ctx.Err() != nil {
+				return summary, ctx.Err()
+			}
+			afterID = item.Material.ID
+			summary.ProcessedMaterials++
+
+			outcome, err := p.processMaterial(ctx, item, &summary)
+			switch outcome {
+			case outcomeBudgetTripped:
+				summary.BudgetTripped = true
+				return summary, nil
+			case outcomeStopBatch:
 				return summary, nil
 			}
-			log.Printf("pipeline material %d error: %v", item.Material.ID, err)
-			continue
+			if err != nil {
+				log.Printf("pipeline material %d error: %v", item.Material.ID, err)
+			}
+		}
+
+		if len(pending) < pendingBatchSize {
+			return summary, nil
 		}
 	}
-	return summary, nil
 }
 
-func (p *Processor) processMaterial(ctx context.Context, item store.PendingMaterial, summary *domain.PipelineRunSummary) (bool, error) {
+func (p *Processor) processMaterial(ctx context.Context, item store.PendingMaterial, summary *domain.PipelineRunSummary) (stepOutcome, error) {
 	mat := item.Material
 
 	// Stage 1: Prescreen any mounted enabled per_item interests that do not yet have a verdict.
 	existingPrescreens, err := p.store.ListPrescreensForMaterial(ctx, mat.ID)
 	if err != nil {
-		return false, err
+		return outcomeContinue, err
 	}
 	prescreenedSet := make(map[int64]domain.PrescreenRecord, len(existingPrescreens))
 	for _, rec := range existingPrescreens {
 		prescreenedSet[rec.InterestID] = rec
 	}
 
-	toPrescreen := make([]domain.Interest, 0, len(item.PerItemInterest))
-	interestByID := make(map[int64]domain.Interest, len(item.PerItemInterest))
-	for _, it := range item.PerItemInterest {
+	toPrescreen := make([]domain.Interest, 0, len(item.PerItemInterests))
+	interestByID := make(map[int64]domain.Interest, len(item.PerItemInterests))
+	for _, it := range item.PerItemInterests {
 		interestByID[it.ID] = it
 		if _, done := prescreenedSet[it.ID]; !done {
 			toPrescreen = append(toPrescreen, it)
@@ -158,30 +176,48 @@ func (p *Processor) processMaterial(ctx context.Context, item store.PendingMater
 	if len(toPrescreen) > 0 {
 		decisions, err := p.gateway.Prescreen(ctx, mat, toPrescreen)
 		if err != nil {
-			if errors.Is(err, llm.ErrBudgetTripped) {
-				return true, nil
+			if outcome, handled := classifyBatchStopError(err); handled {
+				return outcome, nil
 			}
-			return false, err
+			if errors.Is(err, llm.ErrInvalidModelOutput) {
+				// Persist UNKNOWN so malformed/injected prescreen output does not infinitely re-bill.
+				fallback := make([]domain.PrescreenRecord, 0, len(toPrescreen))
+				for _, it := range toPrescreen {
+					fallback = append(fallback, domain.PrescreenRecord{
+						MaterialID: mat.ID,
+						InterestID: it.ID,
+						Verdict:    domain.PrescreenUnknown,
+						Reason:     "预筛输出校验失败",
+					})
+				}
+				if saveErr := p.store.SavePrescreenResults(ctx, mat.ID, fallback, p.clk.Now()); saveErr != nil {
+					return outcomeContinue, saveErr
+				}
+				log.Printf("pipeline material %d prescreen output invalid, recorded UNKNOWN: %v", mat.ID, err)
+			} else {
+				return outcomeContinue, err
+			}
+		} else {
+			recs := make([]domain.PrescreenRecord, 0, len(decisions))
+			for _, d := range decisions {
+				recs = append(recs, domain.PrescreenRecord{
+					MaterialID: mat.ID,
+					InterestID: d.InterestID,
+					Verdict:    d.Verdict,
+					Reason:     d.Reason,
+				})
+			}
+			if err := p.store.SavePrescreenResults(ctx, mat.ID, recs, p.clk.Now()); err != nil {
+				return outcomeContinue, err
+			}
+			summary.Prescreened++
 		}
-		recs := make([]domain.PrescreenRecord, 0, len(decisions))
-		for _, d := range decisions {
-			recs = append(recs, domain.PrescreenRecord{
-				MaterialID: mat.ID,
-				InterestID: d.InterestID,
-				Verdict:    d.Verdict,
-				Reason:     d.Reason,
-			})
-		}
-		if err := p.store.SavePrescreenResults(ctx, mat.ID, recs, p.clk.Now()); err != nil {
-			return false, err
-		}
-		summary.Prescreened++
 	}
 
-	// Stage 2 & 3: For each PASS interest selection still pending/scored, run dual blind scoring and Chinese writing.
+	// Stage 2 & 3: Isolate each mounted interest so one failing interest never blocks sibling interests.
 	selections, err := p.store.ListSelectionsForMaterial(ctx, mat.ID)
 	if err != nil {
-		return false, err
+		return outcomeContinue, err
 	}
 
 	for _, sel := range selections {
@@ -189,58 +225,92 @@ func (p *Processor) processMaterial(ctx context.Context, item store.PendingMater
 		if !active {
 			continue
 		}
-		threshold := it.ThresholdForTier(mat.SourceTier)
-
-		// Dual independent blind scoring (attempt 1, then attempt 2).
-		if sel.Status == domain.SelectionStatusPending {
-			if sel.Score1 == nil {
-				dec, err := p.gateway.ScoreBlind(ctx, mat.ID, it.ID, it.Name, it.SelectionPrompt, mat.Title, mat.Body, 1)
-				if err != nil {
-					if errors.Is(err, llm.ErrBudgetTripped) {
-						return true, nil
-					}
-					return false, err
-				}
-				sel, err = p.store.SaveScoreAttempt(ctx, mat.ID, it.ID, 1, dec.Score, dec.Reason, threshold, p.clk.Now())
-				if err != nil {
-					return false, err
-				}
-			}
-			if sel.Score2 == nil {
-				dec, err := p.gateway.ScoreBlind(ctx, mat.ID, it.ID, it.Name, it.SelectionPrompt, mat.Title, mat.Body, 2)
-				if err != nil {
-					if errors.Is(err, llm.ErrBudgetTripped) {
-						return true, nil
-					}
-					return false, err
-				}
-				sel, err = p.store.SaveScoreAttempt(ctx, mat.ID, it.ID, 2, dec.Score, dec.Reason, threshold, p.clk.Now())
-				if err != nil {
-					return false, err
-				}
-			}
-			summary.Scored++
-			if sel.Status == domain.SelectionStatusRejected {
-				summary.Rejected++
-				continue
-			}
-		}
-
-		// Chinese writing for threshold-passing selections.
-		if sel.Status == domain.SelectionStatusScored {
-			written, err := p.gateway.WriteChinese(ctx, mat.ID, it.ID, it.Name, it.SelectionPrompt, mat.Title, mat.Body)
-			if err != nil {
-				if errors.Is(err, llm.ErrBudgetTripped) {
-					return true, nil
-				}
-				return false, err
-			}
-			if _, err := p.store.SaveSelectionWriting(ctx, mat.ID, it.ID, written.ZhTitle, written.ZhSummary, written.SelectionReason, p.clk.Now()); err != nil {
-				return false, err
-			}
-			summary.Selected++
+		if outcome := p.processSelection(ctx, mat, it, sel, summary); outcome != outcomeContinue {
+			return outcome, nil
 		}
 	}
 
-	return false, nil
+	return outcomeContinue, nil
+}
+
+func (p *Processor) processSelection(
+	ctx context.Context,
+	mat domain.Material,
+	it domain.Interest,
+	sel domain.MaterialSelection,
+	summary *domain.PipelineRunSummary,
+) stepOutcome {
+	blindIn := llm.BlindMaterialInput{
+		MaterialID:      mat.ID,
+		InterestID:      it.ID,
+		InterestName:    it.Name,
+		SelectionPrompt: it.SelectionPrompt,
+		Title:           mat.Title,
+		Body:            mat.Body,
+	}
+	threshold := it.ThresholdForTier(mat.SourceTier)
+
+	// Dual independent blind scoring (attempt 1 and attempt 2).
+	if sel.Status == domain.SelectionStatusPending {
+		for _, attempt := range []int{1, 2} {
+			if (attempt == 1 && sel.Score1 != nil) || (attempt == 2 && sel.Score2 != nil) {
+				continue
+			}
+			dec, err := p.gateway.ScoreBlind(ctx, blindIn, attempt)
+			if err != nil {
+				return p.handleSelectionError(ctx, mat.ID, it.ID, err)
+			}
+			sel, err = p.store.SaveScoreAttempt(ctx, mat.ID, it.ID, attempt, dec.Score, dec.Reason, threshold, p.clk.Now())
+			if err != nil {
+				log.Printf("pipeline save score (%d,%d): %v", mat.ID, it.ID, err)
+				return outcomeContinue
+			}
+		}
+		summary.Scored++
+		if sel.Status == domain.SelectionStatusRejected {
+			summary.Rejected++
+			return outcomeContinue
+		}
+	}
+
+	// Chinese writing for threshold-passing selections.
+	if sel.Status == domain.SelectionStatusScored {
+		written, err := p.gateway.WriteChinese(ctx, blindIn)
+		if err != nil {
+			return p.handleSelectionError(ctx, mat.ID, it.ID, err)
+		}
+		if _, err := p.store.SaveSelectionWriting(ctx, mat.ID, it.ID, written.ZhTitle, written.ZhSummary, written.SelectionReason, p.clk.Now()); err != nil {
+			log.Printf("pipeline save writing (%d,%d): %v", mat.ID, it.ID, err)
+			return outcomeContinue
+		}
+		summary.Selected++
+	}
+	return outcomeContinue
+}
+
+func classifyBatchStopError(err error) (stepOutcome, bool) {
+	switch {
+	case errors.Is(err, llm.ErrBudgetTripped):
+		return outcomeBudgetTripped, true
+	case errors.Is(err, llm.ErrModelNotConfigured):
+		return outcomeStopBatch, true
+	default:
+		return outcomeContinue, false
+	}
+}
+
+func (p *Processor) handleSelectionError(ctx context.Context, materialID, interestID int64, err error) stepOutcome {
+	if outcome, handled := classifyBatchStopError(err); handled {
+		return outcome
+	}
+	if errors.Is(err, llm.ErrInvalidModelOutput) {
+		// Persist terminal failed state to stop infinite re-billing of poison-pill outputs.
+		if recErr := p.store.RecordSelectionFailure(ctx, materialID, interestID, err.Error(), p.clk.Now()); recErr != nil {
+			log.Printf("pipeline record selection failure (%d,%d): %v", materialID, interestID, recErr)
+		}
+		log.Printf("pipeline selection (%d,%d) marked failed on invalid output: %v", materialID, interestID, err)
+		return outcomeContinue
+	}
+	log.Printf("pipeline selection (%d,%d) transient error: %v", materialID, interestID, err)
+	return outcomeContinue
 }

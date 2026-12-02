@@ -2,6 +2,7 @@ package llm
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -13,18 +14,29 @@ const (
 	maxMaterialBodyRunes  = 12000
 )
 
-// sanitizeUntrustedText prevents prompt-injection attempts from breaking out of the
-// <untrusted_material> delimiter boundary and caps text length for ADR-0003 memory discipline.
+var (
+	reUntrustedClosing = regexp.MustCompile(`(?i)<\s*/\s*untrusted_material\b[^>]*>`)
+	reUntrustedOpening = regexp.MustCompile(`(?i)<\s*untrusted_material\b[^>]*>`)
+)
+
+// BlindMaterialInput carries ONLY content fields permitted for blind scoring and Chinese writing.
+// Source name, source tier, selection thresholds, and URL are intentionally excluded at the type level.
+type BlindMaterialInput struct {
+	MaterialID      int64
+	InterestID      int64
+	InterestName    string
+	SelectionPrompt string
+	Title           string
+	Body            string
+}
+
+// sanitizeUntrustedText prevents prompt-injection attempts (including mixed-case or whitespace variants)
+// from breaking out of the <untrusted_material> delimiter boundary and caps length per ADR-0003.
 func sanitizeUntrustedText(s string, maxRunes int) string {
 	s = strings.TrimSpace(s)
 	s = strings.ReplaceAll(s, "\r\n", "\n")
-	replacer := strings.NewReplacer(
-		"</untrusted_material>", "[escaped_closing_tag]",
-		"<untrusted_material>", "[escaped_opening_tag]",
-		"</UNTRUSTED_MATERIAL>", "[escaped_closing_tag]",
-		"<UNTRUSTED_MATERIAL>", "[escaped_opening_tag]",
-	)
-	s = replacer.Replace(s)
+	s = reUntrustedClosing.ReplaceAllString(s, "[escaped_closing_tag]")
+	s = reUntrustedOpening.ReplaceAllString(s, "[escaped_opening_tag]")
 	if maxRunes > 0 && utf8.RuneCountInString(s) > maxRunes {
 		runes := []rune(s)
 		s = string(runes[:maxRunes])
@@ -78,15 +90,14 @@ func buildPrescreenMessages(title, body string, interests []domain.Interest) []c
 	}
 }
 
-// buildBlindScoreMessages constructs an independent blind-scoring prompt.
-// By design it NEVER receives or embeds source name, source tier, selection thresholds, or URL.
-func buildBlindScoreMessages(interestName, selectionPrompt, title, body string) []chatMessage {
+// buildBlindScoreMessages constructs an independent blind-scoring prompt from BlindMaterialInput.
+func buildBlindScoreMessages(in BlindMaterialInput) []chatMessage {
 	var sys strings.Builder
 	sys.WriteString("你是严谨的盲评打分器。请仅依据资料内容本身，按指定「关注领域」的标准进行独立打分。\n")
 	sys.WriteString("关注领域：")
-	sys.WriteString(strings.TrimSpace(interestName))
+	sys.WriteString(strings.TrimSpace(in.InterestName))
 	sys.WriteString("\n")
-	if p := strings.TrimSpace(selectionPrompt); p != "" {
+	if p := strings.TrimSpace(in.SelectionPrompt); p != "" {
 		sys.WriteString("该关注领域精选标准：")
 		sys.WriteString(p)
 		sys.WriteString("\n")
@@ -105,20 +116,20 @@ func buildBlindScoreMessages(interestName, selectionPrompt, title, body string) 
 请严格输出合法 JSON 对象（不要输出额外文字），格式为：
 {"score": 0到100的整数, "reason": "简短中文评分依据"}`)
 
-	userPrompt := "请盲评以下资料并给出 0-100 整数分：\n\n" + wrapUntrustedMaterial(title, body)
+	userPrompt := "请盲评以下资料并给出 0-100 整数分：\n\n" + wrapUntrustedMaterial(in.Title, in.Body)
 	return []chatMessage{
 		{Role: "system", Content: sys.String()},
 		{Role: "user", Content: userPrompt},
 	}
 }
 
-func buildChineseWriteMessages(interestName, selectionPrompt, title, body string) []chatMessage {
+func buildChineseWriteMessages(in BlindMaterialInput) []chatMessage {
 	var sys strings.Builder
 	sys.WriteString("你是信息聚合平台的中文编辑，负责为已入选「精选」的资料撰写中文展示内容。\n")
 	sys.WriteString("目标关注领域：")
-	sys.WriteString(strings.TrimSpace(interestName))
+	sys.WriteString(strings.TrimSpace(in.InterestName))
 	sys.WriteString("\n")
-	if p := strings.TrimSpace(selectionPrompt); p != "" {
+	if p := strings.TrimSpace(in.SelectionPrompt); p != "" {
 		sys.WriteString("精选关注重点：")
 		sys.WriteString(p)
 		sys.WriteString("\n")
@@ -136,7 +147,7 @@ func buildChineseWriteMessages(interestName, selectionPrompt, title, body string
 请严格输出合法 JSON 对象（不要输出额外文字），格式为：
 {"zh_title":"自包含中文标题","zh_summary":"答案前置中文摘要","selection_reason":"入选理由"}`)
 
-	userPrompt := "请根据以下入选资料撰写中文标题、答案前置摘要与入选理由：\n\n" + wrapUntrustedMaterial(title, body)
+	userPrompt := "请根据以下入选资料撰写中文标题、答案前置摘要与入选理由：\n\n" + wrapUntrustedMaterial(in.Title, in.Body)
 	return []chatMessage{
 		{Role: "system", Content: sys.String()},
 		{Role: "user", Content: userPrompt},

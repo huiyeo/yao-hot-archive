@@ -12,7 +12,7 @@
       {{else}}
         <span class="badge badge-public">预算正常</span>
       {{end}}
-      <button class="btn btn-primary btn-sm" type="button" onclick="runPipelineNow(this)">立即处理待评队列</button>
+      <button class="btn btn-primary btn-sm" type="button" onclick="runPipelineQueue(this)">立即处理待评队列</button>
     </div>
   </div>
 
@@ -73,14 +73,17 @@
                     <div style="padding-bottom:6px;border-bottom:1px dashed var(--border);">
                       <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
                         <strong>{{.InterestName}}</strong>
-                        <span class="badge {{if .Selected}}badge-public{{else if eq .Status "rejected"}}badge-danger{{else}}badge-accent{{end}}">{{.Status.Label}}</span>
+                        <span class="badge {{if .Selected}}badge-public{{else if or (eq .Status "rejected") (eq .Status "failed")}}badge-danger{{else}}badge-accent{{end}}">{{.Status.Label}}</span>
                       </div>
                       <div class="mono" style="margin-top:4px;">
                         第一次：{{if .Score1}}{{.Score1}}{{else}}-{{end}} ·
                         第二次：{{if .Score2}}{{.Score2}}{{else}}-{{end}} ·
-                        均值：{{printf "%.1f" .AverageScore}} ·
-                        门槛：{{.ThresholdApplied}}
+                        均值：{{if and .Score1 .Score2}}{{printf "%.1f" .AverageScore}}{{else}}-{{end}} ·
+                        门槛：{{if gt .ThresholdApplied 0}}{{.ThresholdApplied}}{{else}}-{{end}}
                       </div>
+                      {{if .LastError}}
+                        <div style="color:var(--danger);margin-top:2px;">异常：{{.LastError}}</div>
+                      {{end}}
                       {{if .ZhTitle}}
                         <div style="margin-top:4px;"><strong>中文标题：</strong>{{.ZhTitle}}</div>
                       {{end}}
@@ -137,17 +140,4 @@
     <div class="card"><p class="muted" style="margin:0;">暂无已采集资料可供诊断。</p></div>
   {{end}}
 </div>
-<script>
-  async function runPipelineNow(btn) {
-    btn.disabled = true;
-    btn.textContent = '处理中…';
-    try {
-      var res = await fetch('/admin/api/pipeline/run', { method: 'POST' });
-      if (res.ok) { window.location.reload(); }
-      else { var d = await res.json(); alert('执行失败：' + (d.error || res.status)); }
-    } finally {
-      btn.disabled = false;
-    }
-  }
-</script>
 {{end}}

@@ -47,16 +47,19 @@ INSERT INTO interests (
 	return in, nil
 }
 
+const interestSelectColumns = `
+i.id, i.name, i.slug, i.visibility, i.selection_mode, i.selection_prompt,
+i.threshold_tier1, i.threshold_tier2, i.threshold_tier3, i.enabled, i.created_at, i.updated_at`
+
 // ListInterests returns all 关注领域 (when onlyPublicEnabled is false) or only enabled public ones.
 func (s *Store) ListInterests(ctx context.Context, onlyPublicEnabled bool) ([]domain.Interest, error) {
 	query := `
-SELECT id, name, slug, visibility, selection_mode, selection_prompt,
-       threshold_tier1, threshold_tier2, threshold_tier3, enabled, created_at, updated_at
-FROM interests`
+SELECT ` + interestSelectColumns + `
+FROM interests i`
 	if onlyPublicEnabled {
-		query += ` WHERE enabled = 1 AND visibility = 'public'`
+		query += ` WHERE i.enabled = 1 AND i.visibility = 'public'`
 	}
-	query += ` ORDER BY id ASC`
+	query += ` ORDER BY i.id ASC`
 
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
@@ -105,9 +108,8 @@ WHERE id = ?`,
 // GetInterest fetches a single 关注领域 by ID.
 func (s *Store) GetInterest(ctx context.Context, id int64) (domain.Interest, error) {
 	row := s.db.QueryRowContext(ctx, `
-SELECT id, name, slug, visibility, selection_mode, selection_prompt,
-       threshold_tier1, threshold_tier2, threshold_tier3, enabled, created_at, updated_at
-FROM interests WHERE id = ?`, id)
+SELECT `+interestSelectColumns+`
+FROM interests i WHERE i.id = ?`, id)
 	item, err := scanInterest(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Interest{}, ErrNotFound
@@ -119,14 +121,13 @@ FROM interests WHERE id = ?`, id)
 // When ownerView is false (访客), SQL strictly restricts results to visibility = 'public'.
 func (s *Store) ListEnabledInterests(ctx context.Context, ownerView bool) ([]domain.Interest, error) {
 	query := `
-SELECT id, name, slug, visibility, selection_mode, selection_prompt,
-       threshold_tier1, threshold_tier2, threshold_tier3, enabled, created_at, updated_at
-FROM interests
-WHERE enabled = 1`
+SELECT ` + interestSelectColumns + `
+FROM interests i
+WHERE i.enabled = 1`
 	if !ownerView {
-		query += ` AND visibility = 'public'`
+		query += ` AND i.visibility = 'public'`
 	}
-	query += ` ORDER BY id ASC`
+	query += ` ORDER BY i.id ASC`
 
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
@@ -148,12 +149,11 @@ WHERE enabled = 1`
 // GetInterestBySlug loads a 关注领域 by slug with SQL-enforced visibility isolation for 访客.
 func (s *Store) GetInterestBySlug(ctx context.Context, slug string, ownerView bool) (domain.Interest, error) {
 	query := `
-SELECT id, name, slug, visibility, selection_mode, selection_prompt,
-       threshold_tier1, threshold_tier2, threshold_tier3, enabled, created_at, updated_at
-FROM interests
-WHERE slug = ?`
+SELECT ` + interestSelectColumns + `
+FROM interests i
+WHERE i.slug = ?`
 	if !ownerView {
-		query += ` AND enabled = 1 AND visibility = 'public'`
+		query += ` AND i.enabled = 1 AND i.visibility = 'public'`
 	}
 	row := s.db.QueryRowContext(ctx, query, slug)
 	item, err := scanInterest(row)

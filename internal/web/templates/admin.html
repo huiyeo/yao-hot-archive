@@ -615,16 +615,5 @@
     if (res.ok) { window.location.reload(); }
     else { var d = await res.json(); alert('更新月度上限失败：' + (d.error || res.status)); }
   }
-  async function runPipelineQueue(btn) {
-    btn.disabled = true;
-    btn.textContent = '处理中…';
-    try {
-      var res = await fetch('/admin/api/pipeline/run', { method: 'POST' });
-      if (res.ok) { window.location.reload(); }
-      else { var d = await res.json(); alert('执行失败：' + (d.error || res.status)); }
-    } finally {
-      btn.disabled = false;
-    }
-  }
 </script>
 {{end}}

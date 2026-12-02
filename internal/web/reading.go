@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/huiyeo/yao-hot/internal/clock"
 	"github.com/huiyeo/yao-hot/internal/domain"
 	"github.com/huiyeo/yao-hot/internal/store"
 )
@@ -45,7 +46,7 @@ func (s *Server) handleHomePage(w http.ResponseWriter, r *http.Request) {
 		"Interests":     interests,
 		"Columns":       columns,
 		"TotalSelected": totalSelected,
-		"NowLabel":      s.clk.Now().Format("2006-01-02 15:04"),
+		"NowLabel":      s.clk.Now().In(clock.ShanghaiLocation).Format("2006-01-02 15:04"),
 	})
 }
 

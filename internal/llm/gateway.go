@@ -160,15 +160,10 @@ func (g *Gateway) Prescreen(ctx context.Context, mat domain.Material, interests 
 }
 
 // ScoreBlind executes one independent blind-scoring call for a (资料, 关注领域) pair.
-// Notice the signature strictly omits source name, source tier, threshold, and URL.
-func (g *Gateway) ScoreBlind(
-	ctx context.Context,
-	materialID, interestID int64,
-	interestName, selectionPrompt, title, body string,
-	attempt int,
-) (ScoreDecision, error) {
-	msgs := buildBlindScoreMessages(interestName, selectionPrompt, title, body)
-	raw, err := g.invokePaidChat(ctx, domain.ModelStepScore, &materialID, &interestID, attempt, 0.2, msgs)
+// BlindMaterialInput strictly excludes source name, source tier, thresholds, and URL.
+func (g *Gateway) ScoreBlind(ctx context.Context, in BlindMaterialInput, attempt int) (ScoreDecision, error) {
+	msgs := buildBlindScoreMessages(in)
+	raw, err := g.invokePaidChat(ctx, domain.ModelStepScore, &in.MaterialID, &in.InterestID, attempt, 0.2, msgs)
 	if err != nil {
 		return ScoreDecision{}, err
 	}
@@ -190,13 +185,9 @@ func (g *Gateway) ScoreBlind(
 }
 
 // WriteChinese generates the self-contained Chinese title, answer-first summary, and selection reason.
-func (g *Gateway) WriteChinese(
-	ctx context.Context,
-	materialID, interestID int64,
-	interestName, selectionPrompt, title, body string,
-) (WriteOutput, error) {
-	msgs := buildChineseWriteMessages(interestName, selectionPrompt, title, body)
-	raw, err := g.invokePaidChat(ctx, domain.ModelStepWrite, &materialID, &interestID, 1, 0.2, msgs)
+func (g *Gateway) WriteChinese(ctx context.Context, in BlindMaterialInput) (WriteOutput, error) {
+	msgs := buildChineseWriteMessages(in)
+	raw, err := g.invokePaidChat(ctx, domain.ModelStepWrite, &in.MaterialID, &in.InterestID, 1, 0.2, msgs)
 	if err != nil {
 		return WriteOutput{}, err
 	}
@@ -270,7 +261,7 @@ func (g *Gateway) invokePaidChat(
 
 	inTok := chatResp.Usage.PromptTokens
 	outTok := chatResp.Usage.CompletionTokens
-	costUSD := (float64(inTok)*cfg.InputPricePer1M + float64(outTok)*cfg.OutputPricePer1M) / 1_000_000.0
+	costUSD := cfg.CalculateCostUSD(inTok, outTok)
 
 	if _, err := g.store.RecordModelUsage(ctx, domain.ModelUsageLog{
 		MaterialID:   materialID,

@@ -190,7 +190,7 @@ GROUP BY step`, month)
 	}
 
 	remaining := math.Max(0, limitUSD-spentUSD)
-	tripped := limitUSD <= 0 || spentUSD+budgetEpsilon >= limitUSD
+	tripped := budgetLimitReached(spentUSD, limitUSD)
 
 	status := domain.BudgetStatus{
 		Month:           month,
@@ -208,7 +208,11 @@ GROUP BY step`, month)
 	return status, nil
 }
 
-// UpdateMonthlyBudgetLimit updates the monthly hard USD cap.
+func budgetLimitReached(spentUSD, limitUSD float64) bool {
+	return limitUSD <= 0 || spentUSD+budgetEpsilon >= limitUSD
+}
+
+// UpdateMonthlyBudgetLimit updates the monthly hard USD cap atomically.
 // If the new cap exceeds current-month spend, any active 预算熔断 marker is cleared immediately.
 func (s *Store) UpdateMonthlyBudgetLimit(ctx context.Context, limitUSD float64, now time.Time) (domain.BudgetStatus, error) {
 	if limitUSD <= 0 {
@@ -218,24 +222,33 @@ func (s *Store) UpdateMonthlyBudgetLimit(ctx context.Context, limitUSD float64, 
 	month := ShanghaiMonth(now)
 	ts := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return domain.BudgetStatus{}, fmt.Errorf("begin update budget limit: %w", err)
+	}
+	defer tx.Rollback()
+
 	var spentUSD float64
-	if err := s.db.QueryRowContext(ctx, `
+	if err := tx.QueryRowContext(ctx, `
 SELECT COALESCE(SUM(cost_usd), 0) FROM model_usage_logs WHERE month = ?`, month).Scan(&spentUSD); err != nil {
 		return domain.BudgetStatus{}, fmt.Errorf("sum monthly spend: %w", err)
 	}
 
 	trippedMonth := ""
 	trippedAt := ""
-	if spentUSD+budgetEpsilon >= limitUSD {
+	if budgetLimitReached(spentUSD, limitUSD) {
 		trippedMonth = month
 		trippedAt = ts
 	}
 
-	if _, err := s.db.ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
 UPDATE budget_settings
 SET monthly_limit_usd = ?, tripped_month = ?, tripped_at = ?, updated_at = ?
 WHERE id = 1`, limitUSD, trippedMonth, trippedAt, ts); err != nil {
 		return domain.BudgetStatus{}, fmt.Errorf("update budget limit: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return domain.BudgetStatus{}, fmt.Errorf("commit budget limit: %w", err)
 	}
 	return s.GetBudgetStatus(ctx, now)
 }
@@ -285,7 +298,7 @@ SELECT COALESCE(SUM(cost_usd), 0) FROM model_usage_logs WHERE month = ?`, month)
 		return domain.BudgetStatus{}, fmt.Errorf("sum monthly spend in tx: %w", err)
 	}
 
-	if (limitUSD <= 0 || spentUSD+budgetEpsilon >= limitUSD) && curTrippedMonth != month {
+	if budgetLimitReached(spentUSD, limitUSD) && curTrippedMonth != month {
 		if _, err := tx.ExecContext(ctx, `
 UPDATE budget_settings SET tripped_month = ?, tripped_at = ?, updated_at = ? WHERE id = 1`,
 			month, ts, ts); err != nil {

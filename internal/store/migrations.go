@@ -159,7 +159,8 @@ CREATE TABLE IF NOT EXISTS material_selections (
 	zh_title          TEXT    NOT NULL DEFAULT '',
 	zh_summary        TEXT    NOT NULL DEFAULT '',
 	selection_reason  TEXT    NOT NULL DEFAULT '',
-	status            TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'scored', 'rejected', 'selected')),
+	last_error        TEXT    NOT NULL DEFAULT '',
+	status            TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'scored', 'rejected', 'selected', 'failed')),
 	created_at        TEXT    NOT NULL,
 	updated_at        TEXT    NOT NULL,
 	UNIQUE (material_id, interest_id)

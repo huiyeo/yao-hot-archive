@@ -60,6 +60,11 @@ func (c ModelStepConfig) Ready() bool {
 	return c.Enabled && strings.TrimSpace(c.BaseURL) != "" && strings.TrimSpace(c.Model) != ""
 }
 
+// CalculateCostUSD computes the USD cost for a single call given prompt and completion token counts.
+func (c ModelStepConfig) CalculateCostUSD(inputTokens, outputTokens int64) float64 {
+	return (float64(inputTokens)*c.InputPricePer1M + float64(outputTokens)*c.OutputPricePer1M) / 1_000_000.0
+}
+
 // ModelStepConfigView is the safe API/UI view of ModelStepConfig without exposing the raw API key.
 type ModelStepConfigView struct {
 	Step             ModelStep `json:"step"`
@@ -171,6 +176,7 @@ const (
 	SelectionStatusScored   SelectionStatus = "scored"
 	SelectionStatusRejected SelectionStatus = "rejected"
 	SelectionStatusSelected SelectionStatus = "selected"
+	SelectionStatusFailed   SelectionStatus = "failed"
 )
 
 // Label returns a Chinese display label for SelectionStatus.
@@ -182,6 +188,8 @@ func (s SelectionStatus) Label() string {
 		return "未达门槛"
 	case SelectionStatusScored:
 		return "待中文写作"
+	case SelectionStatusFailed:
+		return "处理失败"
 	default:
 		return "待盲评打分"
 	}
@@ -204,6 +212,7 @@ type MaterialSelection struct {
 	ZhTitle          string          `json:"zh_title,omitempty"`
 	ZhSummary        string          `json:"zh_summary,omitempty"`
 	SelectionReason  string          `json:"selection_reason,omitempty"`
+	LastError        string          `json:"last_error,omitempty"`
 	Status           SelectionStatus `json:"status"`
 	CreatedAt        time.Time       `json:"created_at"`
 	UpdatedAt        time.Time       `json:"updated_at"`

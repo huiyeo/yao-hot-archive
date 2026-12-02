@@ -39,33 +39,18 @@ func (s *Store) GetMaterialDiagnostic(ctx context.Context, materialID int64) (do
 // GetMaterial loads a single 资料 with its mounted 关注领域 (owner scope).
 func (s *Store) GetMaterial(ctx context.Context, id int64) (domain.Material, error) {
 	row := s.db.QueryRowContext(ctx, `
-SELECT m.id, m.source_id, src.name, src.tier,
-       m.title, m.url, COALESCE(m.canonical_url, ''), m.content_fingerprint,
-       m.body, m.published_at, m.collected_at
+SELECT `+materialSelectColumns+`
 FROM materials m
 JOIN sources src ON src.id = m.source_id
 WHERE m.id = ?`, id)
 
-	var (
-		m       domain.Material
-		tierInt int
-		pubText string
-		colText string
-	)
-	err := row.Scan(
-		&m.ID, &m.SourceID, &m.SourceName, &tierInt,
-		&m.Title, &m.URL, &m.CanonicalURL, &m.ContentFingerprint,
-		&m.Body, &pubText, &colText,
-	)
+	m, err := scanMaterial(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Material{}, ErrNotFound
 	}
 	if err != nil {
 		return domain.Material{}, fmt.Errorf("get material %d: %w", id, err)
 	}
-	m.SourceTier = domain.SourceTier(tierInt)
-	m.PublishedAt = parseTimestamp(pubText)
-	m.CollectedAt = parseTimestamp(colText)
 
 	interestMap, err := s.listInterestsBySource(ctx, true)
 	if err != nil {
@@ -140,14 +125,17 @@ ORDER BY p.interest_id ASC`, materialID)
 	return out, rows.Err()
 }
 
+const selectionSelectColumns = `
+sel.id, sel.material_id, sel.interest_id, i.name, i.slug,
+sel.score1, sel.score1_reason, sel.score2, sel.score2_reason,
+sel.average_score, sel.threshold_applied, sel.selected,
+sel.zh_title, sel.zh_summary, sel.selection_reason, sel.last_error, sel.status,
+sel.created_at, sel.updated_at`
+
 // ListSelectionsForMaterial returns all scoring/selection records for one 资料.
 func (s *Store) ListSelectionsForMaterial(ctx context.Context, materialID int64) ([]domain.MaterialSelection, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT sel.id, sel.material_id, sel.interest_id, i.name, i.slug,
-       sel.score1, sel.score1_reason, sel.score2, sel.score2_reason,
-       sel.average_score, sel.threshold_applied, sel.selected,
-       sel.zh_title, sel.zh_summary, sel.selection_reason, sel.status,
-       sel.created_at, sel.updated_at
+SELECT `+selectionSelectColumns+`
 FROM material_selections sel
 JOIN interests i ON i.id = sel.interest_id
 WHERE sel.material_id = ?
@@ -226,7 +214,7 @@ func scanMaterialSelection(row scannable) (domain.MaterialSelection, error) {
 		&rec.ID, &rec.MaterialID, &rec.InterestID, &rec.InterestName, &rec.InterestSlug,
 		&score1, &rec.Score1Reason, &score2, &rec.Score2Reason,
 		&rec.AverageScore, &rec.ThresholdApplied, &selectedInt,
-		&rec.ZhTitle, &rec.ZhSummary, &rec.SelectionReason, &statusStr,
+		&rec.ZhTitle, &rec.ZhSummary, &rec.SelectionReason, &rec.LastError, &statusStr,
 		&createdStr, &updatedStr,
 	); err != nil {
 		return domain.MaterialSelection{}, err

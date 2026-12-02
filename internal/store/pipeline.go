@@ -13,26 +13,25 @@ import (
 
 // PendingMaterial holds a 资料 and its enabled per_item 关注领域 waiting for pipeline work.
 type PendingMaterial struct {
-	Material        domain.Material
-	PerItemInterest []domain.Interest
+	Material         domain.Material
+	PerItemInterests []domain.Interest
 }
 
-// ListPendingPerItemMaterials returns 资料 mounted to at least one enabled per_item 关注领域
-// that still needs prescreening, blind scoring, or Chinese writing.
-func (s *Store) ListPendingPerItemMaterials(ctx context.Context, limit int) ([]PendingMaterial, error) {
+// ListPendingPerItemMaterials returns a bounded batch of 资料 (with id > afterID) mounted to at least
+// one enabled per_item 关注领域 that still needs prescreening, blind scoring, or Chinese writing.
+func (s *Store) ListPendingPerItemMaterials(ctx context.Context, afterID int64, limit int) ([]PendingMaterial, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
-SELECT DISTINCT m.id, m.source_id, src.name, src.tier,
-       m.title, m.url, COALESCE(m.canonical_url, ''), m.content_fingerprint,
-       m.body, m.published_at, m.collected_at
+SELECT DISTINCT `+materialSelectColumns+`
 FROM materials m
 JOIN sources src ON src.id = m.source_id
 JOIN source_interests si ON si.source_id = m.source_id
 JOIN interests i ON i.id = si.interest_id
-WHERE i.enabled = 1
+WHERE m.id > ?
+  AND i.enabled = 1
   AND i.selection_mode = 'per_item'
   AND (
     NOT EXISTS (
@@ -47,7 +46,7 @@ WHERE i.enabled = 1
     )
   )
 ORDER BY m.id ASC
-LIMIT ?`, limit)
+LIMIT ?`, afterID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list pending per_item materials: %w", err)
 	}
@@ -55,22 +54,10 @@ LIMIT ?`, limit)
 
 	mats := []domain.Material{}
 	for rows.Next() {
-		var (
-			m       domain.Material
-			tierInt int
-			pubText string
-			colText string
-		)
-		if err := rows.Scan(
-			&m.ID, &m.SourceID, &m.SourceName, &tierInt,
-			&m.Title, &m.URL, &m.CanonicalURL, &m.ContentFingerprint,
-			&m.Body, &pubText, &colText,
-		); err != nil {
+		m, err := scanMaterial(rows)
+		if err != nil {
 			return nil, err
 		}
-		m.SourceTier = domain.SourceTier(tierInt)
-		m.PublishedAt = parseTimestamp(pubText)
-		m.CollectedAt = parseTimestamp(colText)
 		mats = append(mats, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -87,8 +74,8 @@ LIMIT ?`, limit)
 			continue
 		}
 		out = append(out, PendingMaterial{
-			Material:        mat,
-			PerItemInterest: interests,
+			Material:         mat,
+			PerItemInterests: interests,
 		})
 	}
 	return out, nil
@@ -96,8 +83,7 @@ LIMIT ?`, limit)
 
 func (s *Store) listEnabledPerItemInterestsForSource(ctx context.Context, sourceID int64) ([]domain.Interest, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT i.id, i.name, i.slug, i.visibility, i.selection_mode, i.selection_prompt,
-       i.threshold_tier1, i.threshold_tier2, i.threshold_tier3, i.enabled, i.created_at, i.updated_at
+SELECT `+interestSelectColumns+`
 FROM source_interests si
 JOIN interests i ON i.id = si.interest_id
 WHERE si.source_id = ?
@@ -169,11 +155,7 @@ INSERT OR IGNORE INTO material_selections (
 // GetSelection loads a single (material_id, interest_id) evaluation record.
 func (s *Store) GetSelection(ctx context.Context, materialID, interestID int64) (domain.MaterialSelection, error) {
 	row := s.db.QueryRowContext(ctx, `
-SELECT sel.id, sel.material_id, sel.interest_id, i.name, i.slug,
-       sel.score1, sel.score1_reason, sel.score2, sel.score2_reason,
-       sel.average_score, sel.threshold_applied, sel.selected,
-       sel.zh_title, sel.zh_summary, sel.selection_reason, sel.status,
-       sel.created_at, sel.updated_at
+SELECT `+selectionSelectColumns+`
 FROM material_selections sel
 JOIN interests i ON i.id = sel.interest_id
 WHERE sel.material_id = ? AND sel.interest_id = ?`, materialID, interestID)
@@ -276,7 +258,7 @@ func (s *Store) SaveSelectionWriting(
 	ts := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 	res, err := s.db.ExecContext(ctx, `
 UPDATE material_selections
-SET zh_title = ?, zh_summary = ?, selection_reason = ?, selected = 1, status = 'selected', updated_at = ?
+SET zh_title = ?, zh_summary = ?, selection_reason = ?, last_error = '', selected = 1, status = 'selected', updated_at = ?
 WHERE material_id = ? AND interest_id = ?`,
 		zhTitle, zhSummary, selectionReason, ts, materialID, interestID,
 	)
@@ -291,4 +273,20 @@ WHERE material_id = ? AND interest_id = ?`,
 		return domain.MaterialSelection{}, ErrNotFound
 	}
 	return s.GetSelection(ctx, materialID, interestID)
+}
+
+// RecordSelectionFailure transitions a (material_id, interest_id) selection to terminal 'failed' status
+// so invalid/poison-pill model outputs do not infinitely re-bill or starve newer materials.
+func (s *Store) RecordSelectionFailure(ctx context.Context, materialID, interestID int64, errMsg string, now time.Time) error {
+	ts := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
+	_, err := s.db.ExecContext(ctx, `
+UPDATE material_selections
+SET selected = 0, status = 'failed', last_error = ?, updated_at = ?
+WHERE material_id = ? AND interest_id = ?`,
+		errMsg, ts, materialID, interestID,
+	)
+	if err != nil {
+		return fmt.Errorf("record selection failure (%d,%d): %w", materialID, interestID, err)
+	}
+	return nil
 }

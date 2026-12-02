@@ -112,9 +112,9 @@
       display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px;
       font-size: 12px; font-weight: 500; color: var(--secondary); background: var(--subtle);
       border: 1px solid var(--border);
-      transition: transform 160ms cubic-bezier(0.34, 1.32, 0.64, 1), opacity 90ms ease-out, background-color 140ms ease;
+      transition: transform 140ms ease-out, opacity 90ms ease-out;
     }
-    .pill:hover { background: var(--hover); color: var(--ink); text-decoration: none; transform: scale(1.03); }
+    .pill:hover { background: var(--hover); color: var(--ink); text-decoration: none; transform: translateY(-1px); }
     .pill-active { background: var(--accent-soft); color: var(--accent); border-color: transparent; font-weight: 600; }
     .pill-dot { width: 6px; height: 6px; border-radius: 999px; }
     .dot-public { background: var(--green); }
@@ -162,5 +162,20 @@
     </header>
     {{template "content" .}}
   </div>
+  {{if .IsOwner}}
+  <script>
+    async function runPipelineQueue(btn) {
+      btn.disabled = true;
+      btn.textContent = '处理中…';
+      try {
+        var res = await fetch('/admin/api/pipeline/run', { method: 'POST' });
+        if (res.ok) { window.location.reload(); }
+        else { var d = await res.json(); alert('执行失败：' + (d.error || res.status)); }
+      } finally {
+        btn.disabled = false;
+      }
+    }
+  </script>
+  {{end}}
 </body>
 </html>{{end}}
