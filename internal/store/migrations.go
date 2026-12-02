@@ -70,6 +70,20 @@ CREATE INDEX IF NOT EXISTS idx_materials_source_collected ON materials(source_id
 CREATE INDEX IF NOT EXISTS idx_materials_published ON materials(published_at DESC, id DESC);
 `,
 	},
+	{
+		version: 2,
+		name:    "source_ingest_config_schedule_and_status",
+		sql: `
+ALTER TABLE sources ADD COLUMN fetch_interval_minutes INTEGER NOT NULL DEFAULT 60;
+ALTER TABLE sources ADD COLUMN daily_limit INTEGER NOT NULL DEFAULT 50;
+ALTER TABLE sources ADD COLUMN config_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE sources ADD COLUMN push_token TEXT NOT NULL DEFAULT '';
+ALTER TABLE sources ADD COLUMN last_collected_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE sources ADD COLUMN last_inserted_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sources ADD COLUMN last_error TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_sources_kind_enabled ON sources(kind, enabled);
+`,
+	},
 }
 
 func runMigrations(ctx context.Context, db *sql.DB, now time.Time) error {

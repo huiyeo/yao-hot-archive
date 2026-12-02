@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -13,6 +14,12 @@ import (
 	"github.com/huiyeo/yao-hot/internal/domain"
 )
 
+const sourceColumns = `
+id, name, kind, url, tier, enabled,
+fetch_interval_minutes, daily_limit, config_json, push_token,
+last_collected_at, last_inserted_count, last_error,
+created_at, updated_at`
+
 // CreateSource persists a new 信源 and mounts it to the requested 关注领域 IDs.
 func (s *Store) CreateSource(ctx context.Context, in domain.Source, now time.Time) (domain.Source, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -21,11 +28,29 @@ func (s *Store) CreateSource(ctx context.Context, in domain.Source, now time.Tim
 	}
 	defer tx.Rollback()
 
+	cfgJSON, err := marshalSourceConfig(in.Config)
+	if err != nil {
+		return domain.Source{}, err
+	}
+	interval := in.FetchIntervalMinutes
+	if interval <= 0 {
+		interval = domain.DefaultSourceFetchIntervalMinutes
+	}
+	dailyLimit := in.DailyLimit
+	if dailyLimit <= 0 {
+		dailyLimit = domain.DefaultSourceDailyLimit
+	}
+
 	ts := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 	res, err := tx.ExecContext(ctx, `
-INSERT INTO sources (name, kind, url, tier, enabled, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		in.Name, string(in.Kind), in.URL, int(in.Tier), boolToInt(in.Enabled), ts, ts,
+INSERT INTO sources (
+	name, kind, url, tier, enabled,
+	fetch_interval_minutes, daily_limit, config_json, push_token,
+	created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		in.Name, string(in.Kind), in.URL, int(in.Tier), boolToInt(in.Enabled),
+		interval, dailyLimit, cfgJSON, in.PushToken,
+		ts, ts,
 	)
 	if err != nil {
 		return domain.Source{}, fmt.Errorf("insert source: %w", err)
@@ -49,9 +74,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 
 // GetSource loads a single 信源 along with its mounted 关注领域 IDs.
 func (s *Store) GetSource(ctx context.Context, id int64) (domain.Source, error) {
-	row := s.db.QueryRowContext(ctx, `
-SELECT id, name, kind, url, tier, enabled, created_at, updated_at
-FROM sources WHERE id = ?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT `+sourceColumns+` FROM sources WHERE id = ?`, id)
 	src, err := scanSource(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Source{}, ErrNotFound
@@ -70,9 +93,16 @@ FROM sources WHERE id = ?`, id)
 
 // ListSources returns all configured 信源 along with their mounted 关注领域 IDs.
 func (s *Store) ListSources(ctx context.Context) ([]domain.Source, error) {
-	rows, err := s.db.QueryContext(ctx, `
-SELECT id, name, kind, url, tier, enabled, created_at, updated_at
-FROM sources ORDER BY id ASC`)
+	return s.querySources(ctx, `SELECT `+sourceColumns+` FROM sources ORDER BY id ASC`)
+}
+
+// ListEnabledPushSources returns all enabled 外部推送 信源.
+func (s *Store) ListEnabledPushSources(ctx context.Context) ([]domain.Source, error) {
+	return s.querySources(ctx, `SELECT `+sourceColumns+` FROM sources WHERE kind = 'push' AND enabled = 1 ORDER BY id ASC`)
+}
+
+func (s *Store) querySources(ctx context.Context, query string, args ...any) ([]domain.Source, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list sources: %w", err)
 	}
@@ -102,21 +132,36 @@ FROM sources ORDER BY id ASC`)
 
 func scanSource(row scannable) (domain.Source, error) {
 	var (
-		src         domain.Source
-		kindStr     string
-		tierInt     int
-		enabledInt  int
-		createdText string
-		updatedText string
+		src              domain.Source
+		kindStr          string
+		tierInt          int
+		enabledInt       int
+		cfgJSON          string
+		lastCollectedStr string
+		createdText      string
+		updatedText      string
 	)
 	if err := row.Scan(
-		&src.ID, &src.Name, &kindStr, &src.URL, &tierInt, &enabledInt, &createdText, &updatedText,
+		&src.ID, &src.Name, &kindStr, &src.URL, &tierInt, &enabledInt,
+		&src.FetchIntervalMinutes, &src.DailyLimit, &cfgJSON, &src.PushToken,
+		&lastCollectedStr, &src.LastInsertedCount, &src.LastError,
+		&createdText, &updatedText,
 	); err != nil {
 		return domain.Source{}, err
 	}
 	src.Kind = domain.SourceKind(kindStr)
 	src.Tier = domain.SourceTier(tierInt)
 	src.Enabled = enabledInt != 0
+	if cfgJSON != "" && cfgJSON != "{}" {
+		if err := json.Unmarshal([]byte(cfgJSON), &src.Config); err != nil {
+			return domain.Source{}, fmt.Errorf("unmarshal source config for %d: %w", src.ID, err)
+		}
+	}
+	if lastCollectedStr != "" {
+		if t := parseTimestamp(lastCollectedStr); !t.IsZero() {
+			src.LastCollectedAt = &t
+		}
+	}
 	src.CreatedAt = parseTimestamp(createdText)
 	src.UpdatedAt = parseTimestamp(updatedText)
 	return src, nil
@@ -130,12 +175,29 @@ func (s *Store) UpdateSource(ctx context.Context, in domain.Source, now time.Tim
 	}
 	defer tx.Rollback()
 
+	cfgJSON, err := marshalSourceConfig(in.Config)
+	if err != nil {
+		return domain.Source{}, err
+	}
+	interval := in.FetchIntervalMinutes
+	if interval <= 0 {
+		interval = domain.DefaultSourceFetchIntervalMinutes
+	}
+	dailyLimit := in.DailyLimit
+	if dailyLimit <= 0 {
+		dailyLimit = domain.DefaultSourceDailyLimit
+	}
+
 	ts := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 	res, err := tx.ExecContext(ctx, `
 UPDATE sources
-SET name = ?, kind = ?, url = ?, tier = ?, enabled = ?, updated_at = ?
+SET name = ?, kind = ?, url = ?, tier = ?, enabled = ?,
+    fetch_interval_minutes = ?, daily_limit = ?, config_json = ?, push_token = ?,
+    updated_at = ?
 WHERE id = ?`,
-		in.Name, string(in.Kind), in.URL, int(in.Tier), boolToInt(in.Enabled), ts, in.ID,
+		in.Name, string(in.Kind), in.URL, int(in.Tier), boolToInt(in.Enabled),
+		interval, dailyLimit, cfgJSON, in.PushToken,
+		ts, in.ID,
 	)
 	if err != nil {
 		return domain.Source{}, fmt.Errorf("update source %d: %w", in.ID, err)
@@ -156,6 +218,29 @@ WHERE id = ?`,
 		return domain.Source{}, fmt.Errorf("commit update source: %w", err)
 	}
 	return s.GetSource(ctx, in.ID)
+}
+
+// RecordSourceRun updates the latest collection timestamp, inserted count, and error message for a 信源.
+func (s *Store) RecordSourceRun(ctx context.Context, sourceID int64, collectedAt time.Time, insertedCount int, lastErr string) error {
+	ts := collectedAt.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
+	_, err := s.db.ExecContext(ctx, `
+UPDATE sources
+SET last_collected_at = ?, last_inserted_count = ?, last_error = ?
+WHERE id = ?`,
+		ts, insertedCount, strings.TrimSpace(lastErr), sourceID,
+	)
+	if err != nil {
+		return fmt.Errorf("record source run %d: %w", sourceID, err)
+	}
+	return nil
+}
+
+func marshalSourceConfig(cfg domain.SourceConfig) (string, error) {
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return "", fmt.Errorf("marshal source config: %w", err)
+	}
+	return string(raw), nil
 }
 
 func (s *Store) listSourceInterestIDs(ctx context.Context, sourceID int64) ([]int64, error) {

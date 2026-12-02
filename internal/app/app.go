@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/huiyeo/yao-hot/internal/auth"
 	"github.com/huiyeo/yao-hot/internal/clock"
@@ -14,19 +15,24 @@ import (
 
 // Config configures a single-process yao-hot application instance.
 type Config struct {
-	DBPath          string
-	AdminPassword   string
-	SessionSecret   string
-	CookieSecure    bool
-	MaxResponseBody int64
-	Clock           clock.Clock
-	HTTPClient      *http.Client
+	DBPath              string
+	AdminPassword       string
+	SessionSecret       string
+	CookieSecure        bool
+	MaxResponseBody     int64
+	MaxFetchConcurrency int
+	JinaReaderBaseURL   string
+	JinaAPIKey          string
+	Clock               clock.Clock
+	HTTPClient          *http.Client
 }
 
 // App is the top-level runnable yao-hot application.
 type App struct {
-	store   *store.Store
-	handler http.Handler
+	store     *store.Store
+	collector *ingest.Collector
+	scheduler *ingest.Scheduler
+	handler   http.Handler
 }
 
 // New initializes the application, opens SQLite in WAL mode, and runs migrations.
@@ -48,7 +54,13 @@ func New(cfg Config) (*App, error) {
 		return nil, err
 	}
 
-	collector := ingest.NewCollector(cfg.HTTPClient, st, cfg.Clock, cfg.MaxResponseBody)
+	collector := ingest.NewCollector(cfg.HTTPClient, st, cfg.Clock, ingest.CollectorOptions{
+		MaxBodyBytes:      cfg.MaxResponseBody,
+		MaxConcurrency:    cfg.MaxFetchConcurrency,
+		JinaReaderBaseURL: cfg.JinaReaderBaseURL,
+		JinaAPIKey:        cfg.JinaAPIKey,
+	})
+	scheduler := ingest.NewScheduler(st, collector, cfg.Clock)
 	webServer, err := web.NewServer(st, authMgr, collector, cfg.Clock)
 	if err != nil {
 		_ = st.Close()
@@ -56,8 +68,10 @@ func New(cfg Config) (*App, error) {
 	}
 
 	return &App{
-		store:   st,
-		handler: webServer,
+		store:     st,
+		collector: collector,
+		scheduler: scheduler,
+		handler:   webServer,
 	}, nil
 }
 
@@ -66,13 +80,31 @@ func (a *App) Handler() http.Handler {
 	return a.handler
 }
 
+// StartScheduler starts the built-in background collection scheduler loop.
+func (a *App) StartScheduler(ctx context.Context, pollInterval time.Duration) {
+	if a.scheduler != nil {
+		a.scheduler.Start(ctx, pollInterval)
+	}
+}
+
+// RunDueCollections executes a single synchronous scheduler sweep for due 信源.
+func (a *App) RunDueCollections(ctx context.Context) error {
+	if a.scheduler == nil {
+		return nil
+	}
+	return a.scheduler.RunDue(ctx)
+}
+
 // JournalMode returns the active SQLite journal mode (for startup verification).
 func (a *App) JournalMode() (string, error) {
 	return a.store.JournalMode(context.Background())
 }
 
-// Close cleanly shuts down database connections and background resources.
+// Close cleanly shuts down background schedulers and database connections.
 func (a *App) Close() error {
+	if a.scheduler != nil {
+		a.scheduler.Stop()
+	}
 	if a.store == nil {
 		return nil
 	}

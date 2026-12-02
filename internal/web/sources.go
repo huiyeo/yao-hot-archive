@@ -1,35 +1,48 @@
 package web
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/huiyeo/yao-hot/internal/domain"
+	"github.com/huiyeo/yao-hot/internal/ingest"
 	"github.com/huiyeo/yao-hot/internal/store"
 )
 
 type sourcePayload struct {
-	Name        string            `json:"name"`
-	Kind        domain.SourceKind `json:"kind"`
-	URL         string            `json:"url"`
-	Tier        domain.SourceTier `json:"tier"`
-	Enabled     *bool             `json:"enabled"`
-	InterestIDs []int64           `json:"interest_ids"`
+	Name                 string              `json:"name"`
+	Kind                 domain.SourceKind   `json:"kind"`
+	URL                  string              `json:"url"`
+	Tier                 domain.SourceTier   `json:"tier"`
+	Enabled              *bool               `json:"enabled"`
+	FetchIntervalMinutes *int                `json:"fetch_interval_minutes"`
+	DailyLimit           *int                `json:"daily_limit"`
+	Config               domain.SourceConfig `json:"config"`
+	PushToken            string              `json:"push_token"`
+	InterestIDs          []int64             `json:"interest_ids"`
 }
 
 func normalizeSourcePayload(p sourcePayload) (domain.Source, error) {
 	name := strings.TrimSpace(p.Name)
 	rawURL := strings.TrimSpace(p.URL)
-	if name == "" || rawURL == "" {
-		return domain.Source{}, errors.New("name and url are required")
-	}
 	kind := p.Kind
 	if kind == "" {
 		kind = domain.SourceKindRSS
 	}
 	if !kind.Valid() {
 		return domain.Source{}, errors.New("unsupported source kind")
+	}
+	if name == "" {
+		return domain.Source{}, errors.New("name is required")
+	}
+	if kind != domain.SourceKindPush && rawURL == "" {
+		return domain.Source{}, errors.New("url is required for pullable source")
+	}
+	if kind == domain.SourceKindWebList && strings.TrimSpace(p.Config.ListSelector) == "" {
+		return domain.Source{}, errors.New("config.list_selector is required for web_list source")
 	}
 	tier := p.Tier
 	if tier == 0 {
@@ -51,14 +64,40 @@ func normalizeSourcePayload(p sourcePayload) (domain.Source, error) {
 	if p.Enabled != nil {
 		enabled = *p.Enabled
 	}
+	interval := domain.DefaultSourceFetchIntervalMinutes
+	if p.FetchIntervalMinutes != nil {
+		if *p.FetchIntervalMinutes <= 0 {
+			return domain.Source{}, errors.New("fetch_interval_minutes must be positive")
+		}
+		interval = *p.FetchIntervalMinutes
+	}
+	dailyLimit := domain.DefaultSourceDailyLimit
+	if p.DailyLimit != nil {
+		if *p.DailyLimit <= 0 {
+			return domain.Source{}, errors.New("daily_limit must be positive")
+		}
+		dailyLimit = *p.DailyLimit
+	}
 	return domain.Source{
-		Name:        name,
-		Kind:        kind,
-		URL:         rawURL,
-		Tier:        tier,
-		Enabled:     enabled,
-		InterestIDs: validIDs,
+		Name:                 name,
+		Kind:                 kind,
+		URL:                  rawURL,
+		Tier:                 tier,
+		Enabled:              enabled,
+		FetchIntervalMinutes: interval,
+		DailyLimit:           dailyLimit,
+		Config:               p.Config,
+		PushToken:            strings.TrimSpace(p.PushToken),
+		InterestIDs:          validIDs,
 	}, nil
+}
+
+func generatePushToken() (string, error) {
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
 func (s *Server) handleListSourcesAPI(w http.ResponseWriter, r *http.Request) {
@@ -80,6 +119,14 @@ func (s *Server) handleCreateSourceAPI(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
+	}
+	if in.Kind == domain.SourceKindPush && in.PushToken == "" {
+		tok, err := generatePushToken()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "generate push token failed"})
+			return
+		}
+		in.PushToken = tok
 	}
 	created, err := s.store.CreateSource(r.Context(), in, s.clk.Now())
 	if err != nil {
@@ -106,6 +153,23 @@ func (s *Server) handleUpdateSourceAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.ID = id
+	if in.Kind == domain.SourceKindPush && in.PushToken == "" {
+		existing, err := s.store.GetSource(r.Context(), id)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		if existing.PushToken != "" {
+			in.PushToken = existing.PushToken
+		} else {
+			tok, err := generatePushToken()
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "generate push token failed"})
+				return
+			}
+			in.PushToken = tok
+		}
+	}
 	updated, err := s.store.UpdateSource(r.Context(), in, s.clk.Now())
 	if err != nil {
 		writeStoreError(w, err)
@@ -115,8 +179,10 @@ func (s *Server) handleUpdateSourceAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 type previewPayload struct {
-	Kind domain.SourceKind `json:"kind"`
-	URL  string            `json:"url"`
+	Kind      domain.SourceKind   `json:"kind"`
+	URL       string              `json:"url"`
+	Config    domain.SourceConfig `json:"config"`
+	Materials []ingest.PushItem   `json:"materials"`
 }
 
 func (s *Server) handlePreviewSourceAPI(w http.ResponseWriter, r *http.Request) {
@@ -132,7 +198,16 @@ func (s *Server) handlePreviewSourceAPI(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported source kind"})
 		return
 	}
-	items, err := s.collector.PreviewRSS(r.Context(), p.URL)
+	if p.Kind == domain.SourceKindPush {
+		items, err := ingest.NormalizePushItems(p.Materials, s.clk.Now())
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, items)
+		return
+	}
+	items, err := s.collector.PreviewSource(r.Context(), p.Kind, p.URL, p.Config)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
@@ -169,4 +244,55 @@ func (s *Server) handleCollectSourceForm(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	http.Redirect(w, r, "/materials", http.StatusSeeOther)
+}
+
+type externalPushPayload struct {
+	Title       string            `json:"title"`
+	URL         string            `json:"url"`
+	Body        string            `json:"body"`
+	PublishedAt string            `json:"published_at"`
+	Materials   []ingest.PushItem `json:"materials"`
+}
+
+func extractPushToken(r *http.Request) string {
+	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(authHeader) > 7 && strings.EqualFold(authHeader[:7], "Bearer ") {
+		return strings.TrimSpace(authHeader[7:])
+	}
+	return strings.TrimSpace(r.Header.Get("X-Push-Token"))
+}
+
+func (s *Server) handleExternalPushAPI(w http.ResponseWriter, r *http.Request) {
+	token := extractPushToken(r)
+	if token == "" {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+
+	var p externalPushPayload
+	if err := decodeJSON(w, r, &p); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+
+	items := p.Materials
+	if len(items) == 0 && (strings.TrimSpace(p.Title) != "" || strings.TrimSpace(p.URL) != "") {
+		items = []ingest.PushItem{{
+			Title:       p.Title,
+			URL:         p.URL,
+			Body:        p.Body,
+			PublishedAt: p.PublishedAt,
+		}}
+	}
+
+	res, err := s.collector.IngestPush(r.Context(), token, items)
+	if err != nil {
+		if errors.Is(err, ingest.ErrInvalidPushToken) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }

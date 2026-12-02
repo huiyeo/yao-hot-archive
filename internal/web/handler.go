@@ -69,6 +69,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /admin/api/sources/preview", s.requireOwnerAPI(s.handlePreviewSourceAPI))
 	s.mux.HandleFunc("POST /admin/api/sources/{id}/collect", s.requireOwnerAPI(s.handleCollectSourceAPI))
 	s.mux.HandleFunc("POST /admin/sources/{id}/collect", s.requireOwnerPage(s.handleCollectSourceForm))
+
+	s.mux.HandleFunc("POST /api/push", s.handleExternalPushAPI)
 }
 
 func (s *Server) requireOwnerPage(next http.HandlerFunc) http.HandlerFunc {

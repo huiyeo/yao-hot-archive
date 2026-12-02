@@ -48,12 +48,36 @@ func (m SelectionMode) Label() string {
 type SourceKind string
 
 const (
-	SourceKindRSS SourceKind = "rss"
+	SourceKindRSS     SourceKind = "rss"
+	SourceKindWebList SourceKind = "web_list"
+	SourceKindJSON    SourceKind = "json"
+	SourceKindPush    SourceKind = "push"
 )
 
 // Valid reports whether k is a supported source kind.
 func (k SourceKind) Valid() bool {
-	return k == SourceKindRSS
+	switch k {
+	case SourceKindRSS, SourceKindWebList, SourceKindJSON, SourceKindPush:
+		return true
+	default:
+		return false
+	}
+}
+
+// Label returns the domain glossary label in Chinese.
+func (k SourceKind) Label() string {
+	switch k {
+	case SourceKindRSS:
+		return "RSS"
+	case SourceKindWebList:
+		return "网页列表"
+	case SourceKindJSON:
+		return "JSON 接口"
+	case SourceKindPush:
+		return "外部推送"
+	default:
+		return string(k)
+	}
 }
 
 // SourceTier represents 信源等级: 1 官方一手, 2 官方账号与准官方, 3 媒体与个人.
@@ -82,6 +106,34 @@ func (t SourceTier) Label() string {
 	}
 }
 
+// DefaultSourceFetchIntervalMinutes is the default polling interval for pullable 信源.
+const DefaultSourceFetchIntervalMinutes = 60
+
+// DefaultSourceDailyLimit is the default per-source daily processing cap (Asia/Shanghai day).
+const DefaultSourceDailyLimit = 50
+
+// SourceConfig holds ingestion-method-specific settings for a 信源.
+type SourceConfig struct {
+	// RSS options
+	FetchFullText bool `json:"fetch_full_text,omitempty"`
+
+	// Web list options (网页列表)
+	ListSelector    string `json:"list_selector,omitempty"`
+	TitleSelector   string `json:"title_selector,omitempty"`
+	LinkSelector    string `json:"link_selector,omitempty"`
+	ContentSelector string `json:"content_selector,omitempty"`
+	UseJinaReader   bool   `json:"use_jina_reader,omitempty"`
+
+	// JSON API options (JSON 接口)
+	ItemsPath       string `json:"items_path,omitempty"`
+	TitleField      string `json:"title_field,omitempty"`
+	URLField        string `json:"url_field,omitempty"`
+	BodyField       string `json:"body_field,omitempty"`
+	PublishedField  string `json:"published_field,omitempty"`
+	ItemURLTemplate string `json:"item_url_template,omitempty"`
+	MaxItems        int    `json:"max_items,omitempty"`
+}
+
 // Interest represents a 关注领域.
 type Interest struct {
 	ID              int64         `json:"id"`
@@ -108,15 +160,22 @@ type InterestSummary struct {
 
 // Source represents a 信源 mounted to one or more 关注领域.
 type Source struct {
-	ID          int64      `json:"id"`
-	Name        string     `json:"name"`
-	Kind        SourceKind `json:"kind"`
-	URL         string     `json:"url"`
-	Tier        SourceTier `json:"tier"`
-	Enabled     bool       `json:"enabled"`
-	InterestIDs []int64    `json:"interest_ids"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
+	ID                   int64        `json:"id"`
+	Name                 string       `json:"name"`
+	Kind                 SourceKind   `json:"kind"`
+	URL                  string       `json:"url"`
+	Tier                 SourceTier   `json:"tier"`
+	Enabled              bool         `json:"enabled"`
+	FetchIntervalMinutes int          `json:"fetch_interval_minutes"`
+	DailyLimit           int          `json:"daily_limit"`
+	Config               SourceConfig `json:"config"`
+	PushToken            string       `json:"push_token,omitempty"`
+	InterestIDs          []int64      `json:"interest_ids"`
+	LastCollectedAt      *time.Time   `json:"last_collected_at,omitempty"`
+	LastInsertedCount    int          `json:"last_inserted_count"`
+	LastError            string       `json:"last_error,omitempty"`
+	CreatedAt            time.Time    `json:"created_at"`
+	UpdatedAt            time.Time    `json:"updated_at"`
 }
 
 // Material represents a 资料 collected from a 信源.
@@ -146,8 +205,9 @@ type PreviewMaterial struct {
 
 // CollectResult summarizes a single 信源采集 run.
 type CollectResult struct {
-	SourceID  int64 `json:"source_id"`
-	Fetched   int   `json:"fetched"`
-	Inserted  int   `json:"inserted"`
-	Duplicate int   `json:"duplicate"`
+	SourceID       int64 `json:"source_id"`
+	Fetched        int   `json:"fetched"`
+	Inserted       int   `json:"inserted"`
+	Duplicate      int   `json:"duplicate"`
+	SkippedByLimit int   `json:"skipped_by_limit,omitempty"`
 }

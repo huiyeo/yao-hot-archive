@@ -19,6 +19,28 @@ import (
 	"github.com/huiyeo/yao-hot/internal/clock"
 )
 
+// HarnessOption customizes the test Harness app configuration.
+type HarnessOption func(*Harness)
+
+// WithMaxResponseBody sets the maximum external HTTP response size in bytes.
+func WithMaxResponseBody(maxBytes int64) HarnessOption {
+	return func(h *Harness) {
+		h.maxResponseBody = maxBytes
+	}
+}
+
+// WithMaxFetchConcurrency sets the maximum concurrent outbound HTTP fetches.
+func WithMaxFetchConcurrency(n int) HarnessOption {
+	return func(h *Harness) {
+		h.maxFetchConcurrency = n
+	}
+}
+
+type prefixRoute struct {
+	prefix  string
+	handler http.HandlerFunc
+}
+
 // Harness runs a real yao-hot App backed by a temporary SQLite file,
 // a local mock external HTTP server, and a controllable FakeClock.
 // All external network requests are strictly confined to the local mock server.
@@ -31,13 +53,17 @@ type Harness struct {
 	Server        *httptest.Server
 	ExternalMock  *httptest.Server
 
-	extMu       sync.RWMutex
-	extRoutes   map[string]http.HandlerFunc
-	extRequests []string
+	maxResponseBody     int64
+	maxFetchConcurrency int
+
+	extMu          sync.RWMutex
+	extRoutes      map[string]http.HandlerFunc
+	extPrefixRoute []prefixRoute
+	extRequests    []string
 }
 
 // NewHarness creates and starts a complete black-box test environment.
-func NewHarness(t *testing.T) *Harness {
+func NewHarness(t *testing.T, opts ...HarnessOption) *Harness {
 	t.Helper()
 
 	h := &Harness{
@@ -47,11 +73,23 @@ func NewHarness(t *testing.T) *Harness {
 		Clock:         clock.NewFake(time.Date(2026, 12, 2, 8, 0, 0, 0, clock.ShanghaiLocation)),
 		extRoutes:     make(map[string]http.HandlerFunc),
 	}
+	for _, opt := range opts {
+		opt(h)
+	}
 
 	h.ExternalMock = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.extMu.Lock()
 		h.extRequests = append(h.extRequests, r.Method+" "+r.URL.RequestURI())
 		handler, ok := h.extRoutes[r.URL.Path]
+		if !ok {
+			for _, pr := range h.extPrefixRoute {
+				if strings.HasPrefix(r.URL.Path, pr.prefix) {
+					handler = pr.handler
+					ok = true
+					break
+				}
+			}
+		}
 		h.extMu.Unlock()
 
 		if !ok {
@@ -89,11 +127,14 @@ func (h *Harness) startApp() {
 	}
 
 	application, err := app.New(app.Config{
-		DBPath:        h.DBPath,
-		AdminPassword: h.AdminPassword,
-		SessionSecret: "test-session-secret-fixed-32bytes",
-		Clock:         h.Clock,
-		HTTPClient:    httpClient,
+		DBPath:              h.DBPath,
+		AdminPassword:       h.AdminPassword,
+		SessionSecret:       "test-session-secret-fixed-32bytes",
+		MaxResponseBody:     h.maxResponseBody,
+		MaxFetchConcurrency: h.maxFetchConcurrency,
+		JinaReaderBaseURL:   h.ExternalMock.URL + "/jina",
+		Clock:               h.Clock,
+		HTTPClient:          httpClient,
 	})
 	if err != nil {
 		h.T.Fatalf("app.New failed: %v", err)
@@ -130,11 +171,41 @@ func (h *Harness) HandleExternal(path string, fn http.HandlerFunc) string {
 	return h.ExternalMock.URL + path
 }
 
+// HandleExternalPrefix registers a prefix handler on ExternalMock (e.g. "/jina/").
+func (h *Harness) HandleExternalPrefix(prefix string, fn http.HandlerFunc) string {
+	h.extMu.Lock()
+	defer h.extMu.Unlock()
+	for i := range h.extPrefixRoute {
+		if h.extPrefixRoute[i].prefix == prefix {
+			h.extPrefixRoute[i].handler = fn
+			return h.ExternalMock.URL + prefix
+		}
+	}
+	h.extPrefixRoute = append(h.extPrefixRoute, prefixRoute{prefix: prefix, handler: fn})
+	return h.ExternalMock.URL + prefix
+}
+
 // HandleExternalXML serves an XML payload with application/xml content type.
 func (h *Harness) HandleExternalXML(path, xmlBody string) string {
 	return h.HandleExternal(path, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 		_, _ = io.WriteString(w, xmlBody)
+	})
+}
+
+// HandleExternalHTML serves an HTML payload with text/html content type.
+func (h *Harness) HandleExternalHTML(path, htmlBody string) string {
+	return h.HandleExternal(path, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, htmlBody)
+	})
+}
+
+// HandleExternalJSON serves a JSON payload with application/json content type.
+func (h *Harness) HandleExternalJSON(path, jsonBody string) string {
+	return h.HandleExternal(path, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = io.WriteString(w, jsonBody)
 	})
 }
 
@@ -145,6 +216,13 @@ func (h *Harness) ExternalRequests() []string {
 	out := make([]string, len(h.extRequests))
 	copy(out, h.extRequests)
 	return out
+}
+
+// ResetExternalRequests clears recorded requests sent to ExternalMock.
+func (h *Harness) ResetExternalRequests() {
+	h.extMu.Lock()
+	h.extRequests = nil
+	h.extMu.Unlock()
 }
 
 // NewClient returns an HTTP client with its own cookie jar and no automatic redirects.

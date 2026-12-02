@@ -33,6 +33,33 @@ INSERT OR IGNORE INTO materials (
 	return affected > 0, nil
 }
 
+// CountMaterialsCollectedOnDay returns how many 资料 a 信源 collected on the given Asia/Shanghai calendar day.
+func (s *Store) CountMaterialsCollectedOnDay(ctx context.Context, sourceID int64, day time.Time) (int, error) {
+	dayPrefix := day.In(clock.ShanghaiLocation).Format("2006-01-02")
+	var count int
+	if err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(1)
+FROM materials
+WHERE source_id = ? AND substr(collected_at, 1, 10) = ?`,
+		sourceID, dayPrefix,
+	).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count daily materials for source %d: %w", sourceID, err)
+	}
+	return count, nil
+}
+
+// MaterialCanonicalURLExists reports whether a 资料 with the given canonical_url already exists.
+func (s *Store) MaterialCanonicalURLExists(ctx context.Context, canonicalURL string) (bool, error) {
+	if canonicalURL == "" {
+		return false, nil
+	}
+	var exists int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM materials WHERE canonical_url = ?`, canonicalURL).Scan(&exists); err != nil {
+		return false, fmt.Errorf("check canonical_url exists: %w", err)
+	}
+	return exists > 0, nil
+}
+
 // ListMaterials returns collected 资料 ordered by published_at DESC.
 // Visibility isolation is enforced in SQL: when ownerView is false (访客),
 // only materials mounted to at least one enabled public 关注领域 are returned,

@@ -4,79 +4,71 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"html"
-	"io"
-	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/huiyeo/yao-hot/internal/clock"
 	"github.com/huiyeo/yao-hot/internal/domain"
-	"github.com/huiyeo/yao-hot/internal/store"
 )
 
-const defaultMaxBodyBytes int64 = 5 << 20 // 5 MiB
-
-// Collector fetches external RSS/Atom feeds via the injected HTTP client seam.
-type Collector struct {
-	httpClient   *http.Client
-	store        *store.Store
-	clk          clock.Clock
-	maxBodyBytes int64
-}
-
-// NewCollector creates a Collector wired to the external HTTP and Clock seams.
-func NewCollector(httpClient *http.Client, st *store.Store, clk clock.Clock, maxBodyBytes int64) *Collector {
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 15 * time.Second}
-	}
-	if clk == nil {
-		clk = clock.RealClock{}
-	}
-	if maxBodyBytes <= 0 {
-		maxBodyBytes = defaultMaxBodyBytes
-	}
-	return &Collector{
-		httpClient:   httpClient,
-		store:        st,
-		clk:          clk,
-		maxBodyBytes: maxBodyBytes,
-	}
-}
-
-// PreviewRSS fetches and parses an RSS 2.0 or Atom source without writing anything to SQLite.
-func (c *Collector) PreviewRSS(ctx context.Context, sourceURL string) ([]domain.PreviewMaterial, error) {
-	raw, err := c.fetchBody(ctx, sourceURL)
+func (c *Collector) previewRSS(ctx context.Context, sourceURL string, cfg domain.SourceConfig) ([]domain.PreviewMaterial, error) {
+	raw, _, err := c.fetchURL(ctx, sourceURL, false, false)
 	if err != nil {
 		return nil, err
 	}
-	return parseFeed(raw, c.clk.Now())
+	items, err := parseFeed(raw, c.clk.Now())
+	if err != nil {
+		return nil, err
+	}
+	if cfg.FetchFullText {
+		limit := min(len(items), maxPreviewWebItems)
+		for i := 0; i < limit; i++ {
+			if err := c.enrichItemFullText(ctx, &items[i], cfg.ContentSelector); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return items, nil
 }
 
-// CollectSource fetches a configured RSS 信源 and inserts deduplicated 资料 into SQLite.
-func (c *Collector) CollectSource(ctx context.Context, sourceID int64) (domain.CollectResult, error) {
-	src, err := c.store.GetSource(ctx, sourceID)
+func (c *Collector) collectRSS(ctx context.Context, src domain.Source, collectedAt time.Time, remaining int) (domain.CollectResult, error) {
+	raw, _, err := c.fetchURL(ctx, src.URL, false, false)
 	if err != nil {
 		return domain.CollectResult{}, err
 	}
-	if src.Kind != domain.SourceKindRSS {
-		return domain.CollectResult{}, fmt.Errorf("unsupported source kind %q", src.Kind)
-	}
-
-	items, err := c.PreviewRSS(ctx, src.URL)
+	items, err := parseFeed(raw, collectedAt)
 	if err != nil {
 		return domain.CollectResult{}, err
 	}
+	if !src.Config.FetchFullText {
+		return c.persistMaterials(ctx, src, items, collectedAt, remaining)
+	}
 
-	collectedAt := c.clk.Now()
 	result := domain.CollectResult{
 		SourceID: src.ID,
 		Fetched:  len(items),
 	}
 	for _, it := range items {
+		if it.CanonicalURL != "" {
+			exists, err := c.store.MaterialCanonicalURLExists(ctx, it.CanonicalURL)
+			if err != nil {
+				return result, err
+			}
+			if exists {
+				result.Duplicate++
+				continue
+			}
+		}
+		if src.DailyLimit > 0 && result.Inserted >= remaining {
+			result.SkippedByLimit++
+			continue
+		}
+		if err := c.enrichItemFullText(ctx, &it, src.Config.ContentSelector); err != nil {
+			return result, err
+		}
 		mat := domain.Material{
 			SourceID:           src.ID,
 			Title:              it.Title,
@@ -89,7 +81,7 @@ func (c *Collector) CollectSource(ctx context.Context, sourceID int64) (domain.C
 		}
 		inserted, err := c.store.InsertMaterialIfNew(ctx, mat)
 		if err != nil {
-			return domain.CollectResult{}, err
+			return result, err
 		}
 		if inserted {
 			result.Inserted++
@@ -100,37 +92,25 @@ func (c *Collector) CollectSource(ctx context.Context, sourceID int64) (domain.C
 	return result, nil
 }
 
-func (c *Collector) fetchBody(ctx context.Context, sourceURL string) ([]byte, error) {
-	trimmed := strings.TrimSpace(sourceURL)
-	if trimmed == "" {
-		return nil, errors.New("source url is required")
+func (c *Collector) enrichItemFullText(ctx context.Context, item *domain.PreviewMaterial, contentSelector string) error {
+	if strings.TrimSpace(item.URL) == "" {
+		return nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, trimmed, nil)
+	data, ct, err := c.fetchURL(ctx, item.URL, false, false)
 	if err != nil {
-		return nil, fmt.Errorf("build source request: %w", err)
+		return err
 	}
-	req.Header.Set("User-Agent", "yao-hot/0.1 (+https://hot.524070.xyz)")
-	req.Header.Set("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.1")
-
-	resp, err := c.httpClient.Do(req)
+	body, fallbackTitle, err := extractArticleContent(data, ct, contentSelector)
 	if err != nil {
-		return nil, fmt.Errorf("fetch source: %w", err)
+		return err
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("fetch source status %d", resp.StatusCode)
+	if body != "" {
+		item.Body = body
 	}
-
-	limited := io.LimitReader(resp.Body, c.maxBodyBytes+1)
-	data, err := io.ReadAll(limited)
-	if err != nil {
-		return nil, fmt.Errorf("read source body: %w", err)
+	if item.Title == "" && fallbackTitle != "" {
+		item.Title = fallbackTitle
 	}
-	if int64(len(data)) > c.maxBodyBytes {
-		return nil, fmt.Errorf("source response exceeds %d bytes limit", c.maxBodyBytes)
-	}
-	return data, nil
+	return nil
 }
 
 type rssDocument struct {

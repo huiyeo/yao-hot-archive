@@ -105,8 +105,8 @@
 
   <div class="card">
     <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
-      <h2 style="margin:0;font-size:18px;">信源与 RSS 采集</h2>
-      <span class="muted">支持挂在一个或多个关注领域 · 试抓预览不入库</span>
+      <h2 style="margin:0;font-size:18px;">信源与采集管理</h2>
+      <span class="muted">支持 RSS / 网页列表 / JSON 接口 / 外部推送 · 试抓预览不入库</span>
     </div>
     <div class="grid-2">
       <div>
@@ -117,24 +117,52 @@
                 <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
                   <div style="min-width:0;flex:1;">
                     <strong>{{$src.Name}}</strong>
+                    <span class="badge badge-accent">{{$src.Kind.Label}}</span>
                     <span class="badge">{{$src.Tier.Label}}</span>
                     {{if not $src.Enabled}}<span class="badge">已停用</span>{{end}}
-                    <div class="muted mono" style="margin-top:4px;overflow-wrap:anywhere;">{{$src.URL}}</div>
+                    {{if $src.URL}}<div class="muted mono" style="margin-top:4px;overflow-wrap:anywhere;">{{$src.URL}}</div>{{end}}
+                    {{if eq $src.Kind "push"}}
+                      <div class="muted mono" style="margin-top:4px;font-size:12px;overflow-wrap:anywhere;">
+                        推送入口：POST /api/push · 令牌：{{$src.PushToken}}
+                      </div>
+                    {{end}}
+                    <div class="muted mono" style="margin-top:4px;font-size:12px;">
+                      间隔 {{$src.FetchIntervalMinutes}} 分钟 · 每日上限 {{$src.DailyLimit}} 条
+                      {{if $src.Config.FetchFullText}} · 原文补抓{{end}}
+                      {{if $src.Config.UseJinaReader}} · Jina Reader{{end}}
+                    </div>
+                    <div class="muted mono" style="margin-top:4px;font-size:12px;">
+                      最近采集：{{if $src.LastCollectedAt}}{{$src.LastCollectedAt.Format "2006-01-02 15:04:05"}}{{else}}尚未采集{{end}} · 入库 {{$src.LastInsertedCount}} 条
+                      {{if $src.LastError}}
+                        <div style="color:#b91c1c;margin-top:2px;">最近错误：{{$src.LastError}}</div>
+                      {{end}}
+                    </div>
                     <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;">
                       {{range $src.InterestIDs}}
                         <span class="badge badge-accent">{{index $.InterestNames .}}</span>
                       {{end}}
                     </div>
                   </div>
+                  {{if ne $src.Kind "push"}}
                   <form method="post" action="/admin/sources/{{$src.ID}}/collect" style="margin:0;">
                     <button class="btn" type="submit">立即采集</button>
                   </form>
+                  {{end}}
                 </div>
                 <details class="edit-box">
                   <summary>编辑信源</summary>
                   <form onsubmit="updateSource(event, {{$src.ID}})">
                     <div class="field"><label>信源名称</label><input class="input" name="name" required value="{{$src.Name}}" /></div>
-                    <div class="field"><label>RSS 地址</label><input class="input" name="url" type="url" required value="{{$src.URL}}" /></div>
+                    <div class="field">
+                      <label>采集方式</label>
+                      <select class="select" name="kind">
+                        <option value="rss" {{if eq $src.Kind "rss"}}selected{{end}}>RSS</option>
+                        <option value="web_list" {{if eq $src.Kind "web_list"}}selected{{end}}>网页列表</option>
+                        <option value="json" {{if eq $src.Kind "json"}}selected{{end}}>JSON 接口</option>
+                        <option value="push" {{if eq $src.Kind "push"}}selected{{end}}>外部推送</option>
+                      </select>
+                    </div>
+                    <div class="field"><label>采集地址（外部推送可留空）</label><input class="input" name="url" value="{{$src.URL}}" /></div>
                     <div class="field">
                       <label>信源等级</label>
                       <select class="select" name="tier">
@@ -143,6 +171,41 @@
                         <option value="3" {{if eq $src.Tier 3}}selected{{end}}>三级·媒体与个人</option>
                       </select>
                     </div>
+                    <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:10px;">
+                      <div><label class="muted">采集间隔（分钟）</label><input class="input" type="number" name="fetch_interval_minutes" min="1" value="{{$src.FetchIntervalMinutes}}" /></div>
+                      <div><label class="muted">每日处理上限</label><input class="input" type="number" name="daily_limit" min="1" value="{{$src.DailyLimit}}" /></div>
+                    </div>
+                    <div class="field">
+                      <label style="display:inline-flex;align-items:center;gap:6px;">
+                        <input type="checkbox" name="fetch_full_text" {{if $src.Config.FetchFullText}}checked{{end}} />
+                        <span>RSS 原文正文补抓</span>
+                      </label>
+                    </div>
+                    <div class="field"><label>列表 CSS 选择器（网页列表）</label><input class="input" name="list_selector" value="{{$src.Config.ListSelector}}" /></div>
+                    <div class="field"><label>链接 / 标题 / 正文 CSS 选择器（可选）</label>
+                      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;">
+                        <input class="input" name="link_selector" placeholder="链接选择器" value="{{$src.Config.LinkSelector}}" />
+                        <input class="input" name="title_selector" placeholder="标题选择器" value="{{$src.Config.TitleSelector}}" />
+                        <input class="input" name="content_selector" placeholder="正文选择器" value="{{$src.Config.ContentSelector}}" />
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label style="display:inline-flex;align-items:center;gap:6px;">
+                        <input type="checkbox" name="use_jina_reader" {{if $src.Config.UseJinaReader}}checked{{end}} />
+                        <span>启用 Jina Reader 远程渲染（网页列表）</span>
+                      </label>
+                    </div>
+                    <div class="field"><label>JSON 路径与字段映射（JSON 接口）</label>
+                      <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:6px;">
+                        <input class="input" name="items_path" placeholder="列表路径如 data.items" value="{{$src.Config.ItemsPath}}" />
+                        <input class="input" name="item_url_template" placeholder="详情模板如 .../item/{id}.json" value="{{$src.Config.ItemURLTemplate}}" />
+                        <input class="input" name="title_field" placeholder="标题字段如 title" value="{{$src.Config.TitleField}}" />
+                        <input class="input" name="url_field" placeholder="链接字段如 url" value="{{$src.Config.URLField}}" />
+                        <input class="input" name="body_field" placeholder="正文字段如 text" value="{{$src.Config.BodyField}}" />
+                        <input class="input" name="published_field" placeholder="时间字段如 time" value="{{$src.Config.PublishedField}}" />
+                      </div>
+                    </div>
+                    <div class="field"><label>外部推送令牌（留空保持原令牌）</label><input class="input" name="push_token" value="{{$src.PushToken}}" /></div>
                     <div class="field">
                       <label>挂载关注领域（至少选一个）</label>
                       <div style="display:flex;flex-wrap:wrap;gap:8px;">
@@ -172,9 +235,18 @@
       </div>
       <div>
         <form id="source-create-form" style="padding:12px;border:1px solid var(--border);border-radius:12px;" onsubmit="createSource(event)">
-          <strong style="display:block;margin-bottom:10px;font-size:14px;">新增 RSS 信源</strong>
+          <strong style="display:block;margin-bottom:10px;font-size:14px;">新增信源</strong>
           <div class="field"><label>信源名称</label><input id="src-name" class="input" required placeholder="如：OpenAI News" /></div>
-          <div class="field"><label>RSS 地址</label><input id="src-url" class="input" type="url" required placeholder="https://..." /></div>
+          <div class="field">
+            <label>采集方式</label>
+            <select id="src-kind" class="select" onchange="toggleSourceKindFields()">
+              <option value="rss" selected>RSS</option>
+              <option value="web_list">网页列表</option>
+              <option value="json">JSON 接口</option>
+              <option value="push">外部推送</option>
+            </select>
+          </div>
+          <div class="field" id="src-url-wrap"><label>采集地址</label><input id="src-url" class="input" placeholder="https://..." /></div>
           <div class="field">
             <label>信源等级</label>
             <select id="src-tier" class="select">
@@ -183,6 +255,49 @@
               <option value="3" selected>三级·媒体与个人</option>
             </select>
           </div>
+          <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:10px;">
+            <div><label class="muted">采集间隔（分钟）</label><input id="src-interval" class="input" type="number" min="1" value="60" /></div>
+            <div><label class="muted">每日处理上限</label><input id="src-daily-limit" class="input" type="number" min="1" value="50" /></div>
+          </div>
+
+          <div id="cfg-rss" class="field">
+            <label style="display:inline-flex;align-items:center;gap:6px;">
+              <input id="src-fetch-full-text" type="checkbox" />
+              <span>开启原文正文补抓（摘要源自动抓原文）</span>
+            </label>
+          </div>
+
+          <div id="cfg-weblist" style="display:none;">
+            <div class="field"><label>列表 CSS 选择器</label><input id="src-list-selector" class="input" placeholder="如：.news-list li a" /></div>
+            <div class="field" style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;">
+              <input id="src-link-selector" class="input" placeholder="链接选择器（可选）" />
+              <input id="src-title-selector" class="input" placeholder="标题选择器（可选）" />
+              <input id="src-content-selector" class="input" placeholder="正文选择器（可选）" />
+            </div>
+            <div class="field">
+              <label style="display:inline-flex;align-items:center;gap:6px;">
+                <input id="src-use-jina" type="checkbox" />
+                <span>启用 Jina Reader 远程渲染</span>
+              </label>
+            </div>
+          </div>
+
+          <div id="cfg-json" style="display:none;">
+            <div class="field" style="display:grid;grid-template-columns:repeat(2,1fr);gap:6px;">
+              <input id="src-items-path" class="input" placeholder="列表路径（空表示根数组）" />
+              <input id="src-item-url-template" class="input" placeholder="详情模板（如 .../item/{id}.json）" />
+              <input id="src-title-field" class="input" placeholder="标题字段（默认 title）" value="title" />
+              <input id="src-url-field" class="input" placeholder="链接字段（默认 url）" value="url" />
+              <input id="src-body-field" class="input" placeholder="正文字段（可选）" />
+              <input id="src-published-field" class="input" placeholder="发布时间字段（可选）" />
+            </div>
+          </div>
+
+          <div id="cfg-push" style="display:none;">
+            <div class="field"><label>推送令牌（留空自动生成随机令牌）</label><input id="src-push-token" class="input" placeholder="留空自动生成" /></div>
+            <div class="field"><label>试抓样本 JSON（用于外部推送试抓预览）</label><textarea id="src-push-sample" class="textarea" rows="2">[{"title":"推送试抓样本","url":"https://example.com/sample","body":"正文示例"}]</textarea></div>
+          </div>
+
           <div class="field">
             <label>挂载关注领域（至少选一个，可多选）</label>
             <div style="display:flex;flex-wrap:wrap;gap:8px;">
@@ -195,7 +310,7 @@
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn" type="button" onclick="previewRSS()">试抓预览</button>
+            <button class="btn" type="button" onclick="previewSource()">试抓预览</button>
             <button class="btn btn-primary" type="submit">保存信源</button>
           </div>
           <div id="preview-output" style="margin-top:10px;display:none;padding:10px;border-radius:10px;background:var(--subtle);font-size:12px;"></div>
@@ -246,16 +361,45 @@
     if (res.ok) { window.location.reload(); }
     else { var d = await res.json(); alert('删除失败：' + (d.error || res.status)); }
   }
-  async function previewRSS() {
+  function toggleSourceKindFields() {
+    var kind = document.getElementById('src-kind').value;
+    document.getElementById('src-url-wrap').style.display = kind === 'push' ? 'none' : 'block';
+    document.getElementById('cfg-rss').style.display = kind === 'rss' ? 'block' : 'none';
+    document.getElementById('cfg-weblist').style.display = kind === 'web_list' ? 'block' : 'none';
+    document.getElementById('cfg-json').style.display = kind === 'json' ? 'block' : 'none';
+    document.getElementById('cfg-push').style.display = kind === 'push' ? 'block' : 'none';
+  }
+  function buildCreateSourceConfig() {
+    return {
+      fetch_full_text: document.getElementById('src-fetch-full-text').checked,
+      list_selector: document.getElementById('src-list-selector').value.trim(),
+      link_selector: document.getElementById('src-link-selector').value.trim(),
+      title_selector: document.getElementById('src-title-selector').value.trim(),
+      content_selector: document.getElementById('src-content-selector').value.trim(),
+      use_jina_reader: document.getElementById('src-use-jina').checked,
+      items_path: document.getElementById('src-items-path').value.trim(),
+      item_url_template: document.getElementById('src-item-url-template').value.trim(),
+      title_field: document.getElementById('src-title-field').value.trim(),
+      url_field: document.getElementById('src-url-field').value.trim(),
+      body_field: document.getElementById('src-body-field').value.trim(),
+      published_field: document.getElementById('src-published-field').value.trim()
+    };
+  }
+  async function previewSource() {
+    var kind = document.getElementById('src-kind').value;
     var url = document.getElementById('src-url').value.trim();
     var out = document.getElementById('preview-output');
-    if (!url) return;
+    var payload = { kind: kind, url: url, config: buildCreateSourceConfig() };
+    if (kind === 'push') {
+      try { payload.materials = JSON.parse(document.getElementById('src-push-sample').value); }
+      catch (err) { alert('试抓样本 JSON 格式错误'); return; }
+    } else if (!url) { return; }
     out.style.display = 'block';
     out.textContent = '正在试抓预览（不落库）…';
     var res = await fetch('/admin/api/sources/preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind: 'rss', url: url })
+      body: JSON.stringify(payload)
     });
     var data = await res.json();
     if (!res.ok) { out.textContent = '试抓失败：' + (data.error || res.status); return; }
@@ -293,9 +437,13 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: document.getElementById('src-name').value.trim(),
-        kind: 'rss',
+        kind: document.getElementById('src-kind').value,
         url: document.getElementById('src-url').value.trim(),
         tier: Number(document.getElementById('src-tier').value),
+        fetch_interval_minutes: Number(document.getElementById('src-interval').value || 60),
+        daily_limit: Number(document.getElementById('src-daily-limit').value || 50),
+        config: buildCreateSourceConfig(),
+        push_token: document.getElementById('src-push-token').value.trim(),
         interest_ids: ids
       })
     });
@@ -313,10 +461,27 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: String(fd.get('name') || '').trim(),
-        kind: 'rss',
+        kind: String(fd.get('kind') || 'rss'),
         url: String(fd.get('url') || '').trim(),
         tier: Number(fd.get('tier') || 3),
+        fetch_interval_minutes: Number(fd.get('fetch_interval_minutes') || 60),
+        daily_limit: Number(fd.get('daily_limit') || 50),
         enabled: form.querySelector('input[name="enabled"]').checked,
+        push_token: String(fd.get('push_token') || '').trim(),
+        config: {
+          fetch_full_text: form.querySelector('input[name="fetch_full_text"]').checked,
+          list_selector: String(fd.get('list_selector') || '').trim(),
+          link_selector: String(fd.get('link_selector') || '').trim(),
+          title_selector: String(fd.get('title_selector') || '').trim(),
+          content_selector: String(fd.get('content_selector') || '').trim(),
+          use_jina_reader: form.querySelector('input[name="use_jina_reader"]').checked,
+          items_path: String(fd.get('items_path') || '').trim(),
+          item_url_template: String(fd.get('item_url_template') || '').trim(),
+          title_field: String(fd.get('title_field') || '').trim(),
+          url_field: String(fd.get('url_field') || '').trim(),
+          body_field: String(fd.get('body_field') || '').trim(),
+          published_field: String(fd.get('published_field') || '').trim()
+        },
         interest_ids: ids
       })
     });
