@@ -247,7 +247,7 @@ func TestRSSSourceMountingAndDryRunPreview(t *testing.T) {
 	if prevResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 preview, got %d: %s", prevResp.StatusCode, string(prevBody))
 	}
-	var previewItems []domain.PreviewItem
+	var previewItems []domain.PreviewMaterial
 	if err := json.Unmarshal(prevBody, &previewItems); err != nil {
 		t.Fatalf("unmarshal preview: %v", err)
 	}
@@ -269,6 +269,18 @@ func TestRSSSourceMountingAndDryRunPreview(t *testing.T) {
 		t.Fatalf("dry-run preview must not persist materials to DB")
 	}
 
+	// 1b. Reject creating a source with zero mounted interests.
+	emptyResp, _ := h.DoJSON(owner, http.MethodPost, "/admin/api/sources", map[string]any{
+		"name":         "无挂载信源",
+		"kind":         "rss",
+		"url":          feedURL,
+		"tier":         1,
+		"interest_ids": []int64{},
+	})
+	if emptyResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when creating source with empty interest_ids, got %d", emptyResp.StatusCode)
+	}
+
 	// 2. Create RSS source mounted to BOTH interests with tier 1.
 	srcResp, srcBody := h.DoJSON(owner, http.MethodPost, "/admin/api/sources", map[string]any{
 		"name":         "综合一手信源",
@@ -288,7 +300,31 @@ func TestRSSSourceMountingAndDryRunPreview(t *testing.T) {
 		t.Fatalf("unexpected created source: %+v", src)
 	}
 
-	// 3. Edit source: change tier to 3 and mount to only AI.
+	// 2b. Verify /admin SSR page renders edit/disable/delete controls for interests, edit controls & mounted interests for sources, and body preview.
+	adminResp, adminHTML := h.GetHTML(owner, "/admin")
+	if adminResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected GET /admin 200, got %d", adminResp.StatusCode)
+	}
+	for _, want := range []string{"编辑关注领域", "停用", "删除", "编辑信源", "综合一手信源", "item.body"} {
+		if !strings.Contains(adminHTML, want) {
+			t.Fatalf("GET /admin missing expected UI element %q", want)
+		}
+	}
+
+	// 3. Reject updating a source to empty interest_ids.
+	badUpdResp, _ := h.DoJSON(owner, http.MethodPut, fmt.Sprintf("/admin/api/sources/%d", src.ID), map[string]any{
+		"name":         "综合媒体信源",
+		"kind":         "rss",
+		"url":          feedURL,
+		"tier":         3,
+		"enabled":      true,
+		"interest_ids": []int64{},
+	})
+	if badUpdResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when updating source with empty interest_ids, got %d", badUpdResp.StatusCode)
+	}
+
+	// 4. Edit source: change tier to 3 and mount to only AI.
 	updResp, updBody := h.DoJSON(owner, http.MethodPut, fmt.Sprintf("/admin/api/sources/%d", src.ID), map[string]any{
 		"name":         "综合媒体信源",
 		"kind":         "rss",
@@ -425,6 +461,42 @@ func TestRSSCollectionAndIdempotentDedup(t *testing.T) {
 	_ = json.Unmarshal(b3, &res3)
 	if res3.Fetched != 3 || res3.Inserted != 1 || res3.Duplicate != 2 {
 		t.Fatalf("expected fetched=3 inserted=1 duplicate=2, got %+v", res3)
+	}
+
+	// 4. Two distinct linkless entries must BOTH insert (nullable canonical_url) and deduplicate on repeat by content fingerprint.
+	currentFeed = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>AI Research Atom</title>
+  <entry>
+    <title>无链接快讯甲</title>
+    <published>2026-12-02T08:01:00+08:00</published>
+    <summary>第一条没有外链的正文内容。</summary>
+  </entry>
+  <entry>
+    <title>无链接快讯乙</title>
+    <published>2026-12-02T08:02:00+08:00</published>
+    <summary>第二条没有外链的正文内容。</summary>
+  </entry>
+</feed>`
+
+	r4, b4 := h.DoJSON(owner, http.MethodPost, fmt.Sprintf("/admin/api/sources/%d/collect", srcID), nil)
+	if r4.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 fourth collect, got %d: %s", r4.StatusCode, string(b4))
+	}
+	var res4 domain.CollectResult
+	_ = json.Unmarshal(b4, &res4)
+	if res4.Fetched != 2 || res4.Inserted != 2 || res4.Duplicate != 0 {
+		t.Fatalf("expected 2 distinct linkless items to both insert, got %+v", res4)
+	}
+
+	r5, b5 := h.DoJSON(owner, http.MethodPost, fmt.Sprintf("/admin/api/sources/%d/collect", srcID), nil)
+	if r5.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 fifth collect, got %d: %s", r5.StatusCode, string(b5))
+	}
+	var res5 domain.CollectResult
+	_ = json.Unmarshal(b5, &res5)
+	if res5.Fetched != 2 || res5.Inserted != 0 || res5.Duplicate != 2 {
+		t.Fatalf("expected linkless items to deduplicate on repeat via fingerprint, got %+v", res5)
 	}
 }
 

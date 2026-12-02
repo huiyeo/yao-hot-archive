@@ -4,14 +4,6 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{{.PageTitle}} · yao-hot</title>
-  <script>
-    (function () {
-      var saved = localStorage.getItem('yao_hot_theme');
-      if (saved === 'dark' || (!saved && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
-        document.documentElement.classList.add('dark');
-      }
-    })();
-  </script>
   <style>
     :root {
       --bg: #f1f3f6;
@@ -30,29 +22,6 @@
       --purple-soft: #f5f3ff;
       --danger: #dc2626;
       --danger-soft: #fef2f2;
-      /* ADR-0007 Pure CSS GPU Motion Tokens */
-      --ease-spring-sm: cubic-bezier(0.22, 1.32, 0.36, 1);
-      --ease-spring-md: cubic-bezier(0.22, 1.18, 0.36, 1);
-      --ease-spring-lg: cubic-bezier(0.22, 1.09, 0.36, 1);
-      --ease-out-fast: cubic-bezier(0.16, 1, 0.3, 1);
-    }
-    html.dark {
-      --bg: #0b0d11;
-      --surface: #151820;
-      --subtle: #1c202a;
-      --hover: #232836;
-      --ink: #f2f4f8;
-      --secondary: #b6becb;
-      --muted: #828b9c;
-      --border: #242936;
-      --accent: #60a5fa;
-      --accent-soft: rgba(59, 130, 246, 0.16);
-      --green: #4ade80;
-      --green-soft: rgba(34, 197, 94, 0.15);
-      --purple: #c084fc;
-      --purple-soft: rgba(168, 85, 247, 0.16);
-      --danger: #f87171;
-      --danger-soft: rgba(239, 68, 68, 0.16);
     }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
@@ -101,13 +70,14 @@
       display: inline-flex; align-items: center; justify-content: center; gap: 6px;
       padding: 8px 14px; border-radius: 10px; border: 1px solid var(--border);
       background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 500; cursor: pointer;
-      transition: transform 160ms var(--ease-spring-sm), background-color 120ms ease;
+      transition: background-color 120ms ease, opacity 120ms ease;
     }
     .btn:hover { background: var(--hover); }
-    .btn:active { transform: scale(0.97); }
+    .btn-sm { padding: 4px 10px; font-size: 12px; }
     .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
     .btn-primary:hover { opacity: 0.92; background: var(--accent); }
     .btn-danger { background: var(--danger-soft); border-color: transparent; color: var(--danger); }
+    .btn-danger:hover { opacity: 0.9; background: var(--danger-soft); }
     .input, .select, .textarea {
       width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border);
       background: var(--subtle); color: var(--ink); font-size: 13px; font-family: inherit;
@@ -117,6 +87,9 @@
     .muted { color: var(--muted); font-size: 12px; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
     .alert-err { padding: 10px 12px; border-radius: 10px; background: var(--danger-soft); color: var(--danger); font-size: 13px; margin-bottom: 12px; }
+    details.edit-box { margin-top: 8px; }
+    details.edit-box summary { cursor: pointer; font-size: 12px; color: var(--accent); user-select: none; }
+    details.edit-box form { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
   </style>
 </head>
 <body>
@@ -136,16 +109,9 @@
         {{else}}
           <a href="/admin/login" class="{{if eq .ActiveNav "login"}}active{{end}}">站主登录</a>
         {{end}}
-        <button type="button" onclick="toggleTheme()" title="切换深浅色">深浅色</button>
       </nav>
     </header>
     {{template "content" .}}
   </div>
-  <script>
-    function toggleTheme() {
-      var dark = document.documentElement.classList.toggle('dark');
-      localStorage.setItem('yao_hot_theme', dark ? 'dark' : 'light');
-    }
-  </script>
 </body>
 </html>{{end}}

@@ -47,17 +47,13 @@ func NewCollector(httpClient *http.Client, st *store.Store, clk clock.Clock, max
 	}
 }
 
-// PreviewRSS fetches and parses an RSS 2.0 or Atom feed without writing anything to SQLite.
-func (c *Collector) PreviewRSS(ctx context.Context, feedURL string) ([]domain.PreviewItem, error) {
-	raw, err := c.fetchBody(ctx, feedURL)
+// PreviewRSS fetches and parses an RSS 2.0 or Atom source without writing anything to SQLite.
+func (c *Collector) PreviewRSS(ctx context.Context, sourceURL string) ([]domain.PreviewMaterial, error) {
+	raw, err := c.fetchBody(ctx, sourceURL)
 	if err != nil {
 		return nil, err
 	}
-	items, err := parseFeed(raw, c.clk.Now())
-	if err != nil {
-		return nil, err
-	}
-	return items, nil
+	return parseFeed(raw, c.clk.Now())
 }
 
 // CollectSource fetches a configured RSS 信源 and inserts deduplicated 资料 into SQLite.
@@ -104,35 +100,35 @@ func (c *Collector) CollectSource(ctx context.Context, sourceID int64) (domain.C
 	return result, nil
 }
 
-func (c *Collector) fetchBody(ctx context.Context, feedURL string) ([]byte, error) {
-	trimmed := strings.TrimSpace(feedURL)
+func (c *Collector) fetchBody(ctx context.Context, sourceURL string) ([]byte, error) {
+	trimmed := strings.TrimSpace(sourceURL)
 	if trimmed == "" {
-		return nil, errors.New("feed url is required")
+		return nil, errors.New("source url is required")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, trimmed, nil)
 	if err != nil {
-		return nil, fmt.Errorf("build feed request: %w", err)
+		return nil, fmt.Errorf("build source request: %w", err)
 	}
 	req.Header.Set("User-Agent", "yao-hot/0.1 (+https://hot.524070.xyz)")
 	req.Header.Set("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.1")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetch feed: %w", err)
+		return nil, fmt.Errorf("fetch source: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("fetch feed status %d", resp.StatusCode)
+		return nil, fmt.Errorf("fetch source status %d", resp.StatusCode)
 	}
 
 	limited := io.LimitReader(resp.Body, c.maxBodyBytes+1)
 	data, err := io.ReadAll(limited)
 	if err != nil {
-		return nil, fmt.Errorf("read feed body: %w", err)
+		return nil, fmt.Errorf("read source body: %w", err)
 	}
 	if int64(len(data)) > c.maxBodyBytes {
-		return nil, fmt.Errorf("feed response exceeds %d bytes limit", c.maxBodyBytes)
+		return nil, fmt.Errorf("source response exceeds %d bytes limit", c.maxBodyBytes)
 	}
 	return data, nil
 }
@@ -176,7 +172,7 @@ type atomLink struct {
 	Rel  string `xml:"rel,attr"`
 }
 
-func parseFeed(data []byte, fallbackTime time.Time) ([]domain.PreviewItem, error) {
+func parseFeed(data []byte, fallbackTime time.Time) ([]domain.PreviewMaterial, error) {
 	rootName, err := detectRootElement(data)
 	if err != nil {
 		return nil, fmt.Errorf("parse xml root: %w", err)
@@ -187,28 +183,11 @@ func parseFeed(data []byte, fallbackTime time.Time) ([]domain.PreviewItem, error
 		if err := xml.Unmarshal(data, &doc); err != nil {
 			return nil, fmt.Errorf("parse rss: %w", err)
 		}
-		out := make([]domain.PreviewItem, 0, len(doc.Channel.Items))
+		out := make([]domain.PreviewMaterial, 0, len(doc.Channel.Items))
 		for _, it := range doc.Channel.Items {
-			link := strings.TrimSpace(it.Link)
-			if link == "" {
-				link = strings.TrimSpace(it.GUID)
+			if m, ok := buildPreviewMaterial(it.Title, firstNonEmpty(it.Link, it.GUID), firstNonEmpty(it.Content, it.Description), firstNonEmpty(it.PubDate, it.DCDate), fallbackTime); ok {
+				out = append(out, m)
 			}
-			title := cleanText(it.Title)
-			if title == "" && link == "" {
-				continue
-			}
-			rawBody := it.Content
-			if strings.TrimSpace(rawBody) == "" {
-				rawBody = it.Description
-			}
-			pub := parseFeedDate(firstNonEmpty(it.PubDate, it.DCDate), fallbackTime)
-			out = append(out, domain.PreviewItem{
-				Title:        title,
-				URL:          link,
-				CanonicalURL: CanonicalizeURL(link),
-				Body:         stripHTML(rawBody),
-				PublishedAt:  pub,
-			})
 		}
 		return out, nil
 
@@ -217,31 +196,32 @@ func parseFeed(data []byte, fallbackTime time.Time) ([]domain.PreviewItem, error
 		if err := xml.Unmarshal(data, &doc); err != nil {
 			return nil, fmt.Errorf("parse atom: %w", err)
 		}
-		out := make([]domain.PreviewItem, 0, len(doc.Entries))
+		out := make([]domain.PreviewMaterial, 0, len(doc.Entries))
 		for _, e := range doc.Entries {
-			link := pickAtomLink(e.Links, e.ID)
-			title := cleanText(e.Title)
-			if title == "" && link == "" {
-				continue
+			if m, ok := buildPreviewMaterial(e.Title, pickAtomLink(e.Links, e.ID), firstNonEmpty(e.Content, e.Summary), firstNonEmpty(e.Published, e.Updated), fallbackTime); ok {
+				out = append(out, m)
 			}
-			rawBody := e.Content
-			if strings.TrimSpace(rawBody) == "" {
-				rawBody = e.Summary
-			}
-			pub := parseFeedDate(firstNonEmpty(e.Published, e.Updated), fallbackTime)
-			out = append(out, domain.PreviewItem{
-				Title:        title,
-				URL:          link,
-				CanonicalURL: CanonicalizeURL(link),
-				Body:         stripHTML(rawBody),
-				PublishedAt:  pub,
-			})
 		}
 		return out, nil
 
 	default:
-		return nil, fmt.Errorf("unsupported feed root element %q", rootName)
+		return nil, fmt.Errorf("unsupported xml root element %q", rootName)
 	}
+}
+
+func buildPreviewMaterial(rawTitle, rawLink, rawBody, rawDate string, fallbackTime time.Time) (domain.PreviewMaterial, bool) {
+	link := strings.TrimSpace(rawLink)
+	title := cleanText(rawTitle)
+	if title == "" && link == "" {
+		return domain.PreviewMaterial{}, false
+	}
+	return domain.PreviewMaterial{
+		Title:        title,
+		URL:          link,
+		CanonicalURL: CanonicalizeURL(link),
+		Body:         stripHTML(rawBody),
+		PublishedAt:  parseFeedDate(rawDate, fallbackTime),
+	}, true
 }
 
 func detectRootElement(data []byte) (string, error) {

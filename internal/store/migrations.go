@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
+
+	"github.com/huiyeo/yao-hot/internal/clock"
 )
 
 type migration struct {
@@ -55,8 +58,8 @@ CREATE TABLE IF NOT EXISTS materials (
 	id                  INTEGER PRIMARY KEY AUTOINCREMENT,
 	source_id           INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
 	title               TEXT    NOT NULL,
-	url                 TEXT    NOT NULL,
-	canonical_url       TEXT    NOT NULL UNIQUE,
+	url                 TEXT    NOT NULL DEFAULT '',
+	canonical_url       TEXT    UNIQUE,
 	content_fingerprint TEXT    NOT NULL UNIQUE,
 	body                TEXT    NOT NULL DEFAULT '',
 	published_at        TEXT    NOT NULL,
@@ -69,7 +72,7 @@ CREATE INDEX IF NOT EXISTS idx_materials_published ON materials(published_at DES
 	},
 }
 
-func runMigrations(ctx context.Context, db *sql.DB) error {
+func runMigrations(ctx context.Context, db *sql.DB, now time.Time) error {
 	if _, err := db.ExecContext(ctx, `
 CREATE TABLE IF NOT EXISTS schema_migrations (
 	version    INTEGER PRIMARY KEY,
@@ -79,6 +82,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		return fmt.Errorf("create schema_migrations: %w", err)
 	}
 
+	appliedAt := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 	for _, m := range migrations {
 		var exists int
 		err := db.QueryRowContext(ctx, `SELECT COUNT(1) FROM schema_migrations WHERE version = ?`, m.version).Scan(&exists)
@@ -97,7 +101,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 			_ = tx.Rollback()
 			return fmt.Errorf("apply migration %d (%s): %w", m.version, m.name, err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, datetime('now'))`, m.version, m.name); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)`, m.version, m.name, appliedAt); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("record migration %d: %w", m.version, err)
 		}

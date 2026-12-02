@@ -76,7 +76,7 @@ func (t SourceTier) Label() string {
 	case SourceTierOfficial:
 		return "一级·官方一手"
 	case SourceTierSemiOfficial:
-		return "二级·准官方"
+		return "二级·官方账号与准官方"
 	default:
 		return "三级·媒体与个人"
 	}
@@ -135,8 +135,8 @@ type Material struct {
 	Interests          []InterestSummary `json:"interests"`
 }
 
-// PreviewItem represents a parsed 资料 returned by 信源试抓 without persistence.
-type PreviewItem struct {
+// PreviewMaterial represents a parsed 资料 returned by 信源试抓 without persistence.
+type PreviewMaterial struct {
 	Title        string    `json:"title"`
 	URL          string    `json:"url"`
 	CanonicalURL string    `json:"canonical_url"`

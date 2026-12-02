@@ -16,10 +16,20 @@ type templates struct {
 }
 
 func loadTemplates() (*templates, error) {
+	funcMap := template.FuncMap{
+		"hasID": func(ids []int64, target int64) bool {
+			for _, id := range ids {
+				if id == target {
+					return true
+				}
+			}
+			return false
+		},
+	}
 	pageFiles := []string{"login.html", "admin.html", "materials.html"}
 	pages := make(map[string]*template.Template, len(pageFiles))
 	for _, name := range pageFiles {
-		t, err := template.ParseFS(templateFS, "templates/layout.html", "templates/"+name)
+		t, err := template.New("layout").Funcs(funcMap).ParseFS(templateFS, "templates/layout.html", "templates/"+name)
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
 		}

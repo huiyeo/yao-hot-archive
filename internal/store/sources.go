@@ -49,30 +49,16 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 
 // GetSource loads a single 信源 along with its mounted 关注领域 IDs.
 func (s *Store) GetSource(ctx context.Context, id int64) (domain.Source, error) {
-	var (
-		src         domain.Source
-		kindStr     string
-		tierInt     int
-		enabledInt  int
-		createdText string
-		updatedText string
-	)
-	err := s.db.QueryRowContext(ctx, `
+	row := s.db.QueryRowContext(ctx, `
 SELECT id, name, kind, url, tier, enabled, created_at, updated_at
-FROM sources WHERE id = ?`, id).Scan(
-		&src.ID, &src.Name, &kindStr, &src.URL, &tierInt, &enabledInt, &createdText, &updatedText,
-	)
+FROM sources WHERE id = ?`, id)
+	src, err := scanSource(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Source{}, ErrNotFound
 	}
 	if err != nil {
 		return domain.Source{}, fmt.Errorf("get source %d: %w", id, err)
 	}
-	src.Kind = domain.SourceKind(kindStr)
-	src.Tier = domain.SourceTier(tierInt)
-	src.Enabled = enabledInt != 0
-	src.CreatedAt = parseTimestamp(createdText)
-	src.UpdatedAt = parseTimestamp(updatedText)
 
 	ids, err := s.listSourceInterestIDs(ctx, id)
 	if err != nil {
@@ -94,24 +80,10 @@ FROM sources ORDER BY id ASC`)
 
 	out := []domain.Source{}
 	for rows.Next() {
-		var (
-			src         domain.Source
-			kindStr     string
-			tierInt     int
-			enabledInt  int
-			createdText string
-			updatedText string
-		)
-		if err := rows.Scan(
-			&src.ID, &src.Name, &kindStr, &src.URL, &tierInt, &enabledInt, &createdText, &updatedText,
-		); err != nil {
+		src, err := scanSource(rows)
+		if err != nil {
 			return nil, err
 		}
-		src.Kind = domain.SourceKind(kindStr)
-		src.Tier = domain.SourceTier(tierInt)
-		src.Enabled = enabledInt != 0
-		src.CreatedAt = parseTimestamp(createdText)
-		src.UpdatedAt = parseTimestamp(updatedText)
 		out = append(out, src)
 	}
 	if err := rows.Err(); err != nil {
@@ -126,6 +98,28 @@ FROM sources ORDER BY id ASC`)
 		out[i].InterestIDs = ids
 	}
 	return out, nil
+}
+
+func scanSource(row scannable) (domain.Source, error) {
+	var (
+		src         domain.Source
+		kindStr     string
+		tierInt     int
+		enabledInt  int
+		createdText string
+		updatedText string
+	)
+	if err := row.Scan(
+		&src.ID, &src.Name, &kindStr, &src.URL, &tierInt, &enabledInt, &createdText, &updatedText,
+	); err != nil {
+		return domain.Source{}, err
+	}
+	src.Kind = domain.SourceKind(kindStr)
+	src.Tier = domain.SourceTier(tierInt)
+	src.Enabled = enabledInt != 0
+	src.CreatedAt = parseTimestamp(createdText)
+	src.UpdatedAt = parseTimestamp(updatedText)
+	return src, nil
 }
 
 // UpdateSource updates a 信源 and replaces its mounted 关注领域 list atomically.
@@ -162,22 +156,6 @@ WHERE id = ?`,
 		return domain.Source{}, fmt.Errorf("commit update source: %w", err)
 	}
 	return s.GetSource(ctx, in.ID)
-}
-
-// DeleteSource deletes a 信源 by ID.
-func (s *Store) DeleteSource(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM sources WHERE id = ?`, id)
-	if err != nil {
-		return fmt.Errorf("delete source %d: %w", id, err)
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if affected == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 func (s *Store) listSourceInterestIDs(ctx context.Context, sourceID int64) ([]int64, error) {

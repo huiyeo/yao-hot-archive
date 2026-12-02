@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -23,8 +24,8 @@ type Store struct {
 }
 
 // Open opens (or creates) a SQLite database at dbPath, enables WAL mode and foreign keys,
-// and applies all pending schema migrations.
-func Open(ctx context.Context, dbPath string) (*Store, error) {
+// and applies all pending schema migrations using now as the migration timestamp.
+func Open(ctx context.Context, dbPath string, now time.Time) (*Store, error) {
 	if dbPath == "" {
 		return nil, errors.New("dbPath is required")
 	}
@@ -54,7 +55,7 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 		}
 	}
 
-	if err := runMigrations(ctx, db); err != nil {
+	if err := runMigrations(ctx, db, now); err != nil {
 		_ = db.Close()
 		return nil, err
 	}

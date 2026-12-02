@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/huiyeo/yao-hot/internal/auth"
 	"github.com/huiyeo/yao-hot/internal/clock"
@@ -12,8 +11,6 @@ import (
 	"github.com/huiyeo/yao-hot/internal/store"
 	"github.com/huiyeo/yao-hot/internal/web"
 )
-
-const defaultMaxResponseBody int64 = 5 << 20 // 5 MiB cap per response (ADR-0003)
 
 // Config configures a single-process yao-hot application instance.
 type Config struct {
@@ -29,7 +26,6 @@ type Config struct {
 // App is the top-level runnable yao-hot application.
 type App struct {
 	store   *store.Store
-	clock   clock.Clock
 	handler http.Handler
 }
 
@@ -41,19 +37,13 @@ func New(cfg Config) (*App, error) {
 	if cfg.Clock == nil {
 		cfg.Clock = clock.RealClock{}
 	}
-	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 15 * time.Second}
-	}
-	if cfg.MaxResponseBody <= 0 {
-		cfg.MaxResponseBody = defaultMaxResponseBody
-	}
 
 	authMgr, err := auth.NewManager(cfg.AdminPassword, cfg.SessionSecret, cfg.CookieSecure, cfg.Clock)
 	if err != nil {
 		return nil, err
 	}
 
-	st, err := store.Open(context.Background(), cfg.DBPath)
+	st, err := store.Open(context.Background(), cfg.DBPath, cfg.Clock.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +57,6 @@ func New(cfg Config) (*App, error) {
 
 	return &App{
 		store:   st,
-		clock:   cfg.Clock,
 		handler: webServer,
 	}, nil
 }

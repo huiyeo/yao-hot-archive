@@ -13,7 +13,7 @@
               <div style="padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--subtle);">
                 <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;">
                   <strong>{{.Name}} <span class="muted mono">/{{.Slug}}</span></strong>
-                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
                     <span class="badge {{if eq .Visibility "public"}}badge-public{{else}}badge-private{{end}}">{{.Visibility.Label}}</span>
                     <span class="badge badge-accent">{{.SelectionMode.Label}}</span>
                     {{if not .Enabled}}<span class="badge">已停用</span>{{end}}
@@ -22,6 +22,49 @@
                 <div class="muted mono" style="margin-top:6px;">
                   门槛（一级/二级/三级）：{{.ThresholdTier1}} / {{.ThresholdTier2}} / {{.ThresholdTier3}}
                 </div>
+                {{if .SelectionPrompt}}
+                  <div class="muted" style="margin-top:4px;">精选标准：{{.SelectionPrompt}}</div>
+                {{end}}
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+                  <button class="btn btn-sm" type="button" onclick="toggleInterestEnabled({{.ID}}, {{if .Enabled}}false{{else}}true{{end}})">
+                    {{if .Enabled}}停用{{else}}启用{{end}}
+                  </button>
+                  <button class="btn btn-sm btn-danger" type="button" onclick="deleteInterest({{.ID}})">删除</button>
+                </div>
+                <details class="edit-box">
+                  <summary>编辑关注领域</summary>
+                  <form id="interest-form-{{.ID}}" onsubmit="updateInterest(event, {{.ID}})">
+                    <div class="field"><label>名称</label><input class="input" name="name" required value="{{.Name}}" /></div>
+                    <div class="field"><label>路径标识</label><input class="input" name="slug" required value="{{.Slug}}" /></div>
+                    <div class="field">
+                      <label>可见性</label>
+                      <select class="select" name="visibility">
+                        <option value="private" {{if eq .Visibility "private"}}selected{{end}}>私密</option>
+                        <option value="public" {{if eq .Visibility "public"}}selected{{end}}>公开</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label>精选方式</label>
+                      <select class="select" name="selection_mode">
+                        <option value="per_item" {{if eq .SelectionMode "per_item"}}selected{{end}}>逐条评分</option>
+                        <option value="heat_driven" {{if eq .SelectionMode "heat_driven"}}selected{{end}}>热度驱动</option>
+                      </select>
+                    </div>
+                    <div class="field"><label>精选标准提示词</label><textarea class="textarea" name="selection_prompt" rows="2">{{.SelectionPrompt}}</textarea></div>
+                    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px;">
+                      <div><label class="muted">一级门槛</label><input class="input" type="number" name="threshold_tier1" value="{{.ThresholdTier1}}" /></div>
+                      <div><label class="muted">二级门槛</label><input class="input" type="number" name="threshold_tier2" value="{{.ThresholdTier2}}" /></div>
+                      <div><label class="muted">三级门槛</label><input class="input" type="number" name="threshold_tier3" value="{{.ThresholdTier3}}" /></div>
+                    </div>
+                    <div class="field">
+                      <label style="display:inline-flex;align-items:center;gap:6px;">
+                        <input type="checkbox" name="enabled" {{if .Enabled}}checked{{end}} />
+                        <span>启用该关注领域</span>
+                      </label>
+                    </div>
+                    <button class="btn btn-primary btn-sm" type="submit">保存修改</button>
+                  </form>
+                </details>
               </div>
             {{end}}
           </div>
@@ -63,22 +106,63 @@
   <div class="card">
     <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
       <h2 style="margin:0;font-size:18px;">信源与 RSS 采集</h2>
-      <span class="muted">支持挂在多个关注领域 · 试抓预览不入库</span>
+      <span class="muted">支持挂在一个或多个关注领域 · 试抓预览不入库</span>
     </div>
     <div class="grid-2">
       <div>
         {{if .Sources}}
           <div style="display:flex;flex-direction:column;gap:10px;">
-            {{range .Sources}}
-              <div style="padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--subtle);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
-                <div style="min-width:0;flex:1;">
-                  <strong>{{.Name}}</strong>
-                  <span class="badge">{{.Tier.Label}}</span>
-                  <div class="muted mono" style="margin-top:4px;overflow-wrap:anywhere;">{{.URL}}</div>
+            {{range $src := .Sources}}
+              <div style="padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--subtle);">
+                <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+                  <div style="min-width:0;flex:1;">
+                    <strong>{{$src.Name}}</strong>
+                    <span class="badge">{{$src.Tier.Label}}</span>
+                    {{if not $src.Enabled}}<span class="badge">已停用</span>{{end}}
+                    <div class="muted mono" style="margin-top:4px;overflow-wrap:anywhere;">{{$src.URL}}</div>
+                    <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;">
+                      {{range $src.InterestIDs}}
+                        <span class="badge badge-accent">{{index $.InterestNames .}}</span>
+                      {{end}}
+                    </div>
+                  </div>
+                  <form method="post" action="/admin/sources/{{$src.ID}}/collect" style="margin:0;">
+                    <button class="btn" type="submit">立即采集</button>
+                  </form>
                 </div>
-                <form method="post" action="/admin/sources/{{.ID}}/collect" style="margin:0;">
-                  <button class="btn" type="submit">立即采集</button>
-                </form>
+                <details class="edit-box">
+                  <summary>编辑信源</summary>
+                  <form onsubmit="updateSource(event, {{$src.ID}})">
+                    <div class="field"><label>信源名称</label><input class="input" name="name" required value="{{$src.Name}}" /></div>
+                    <div class="field"><label>RSS 地址</label><input class="input" name="url" type="url" required value="{{$src.URL}}" /></div>
+                    <div class="field">
+                      <label>信源等级</label>
+                      <select class="select" name="tier">
+                        <option value="1" {{if eq $src.Tier 1}}selected{{end}}>一级·官方一手</option>
+                        <option value="2" {{if eq $src.Tier 2}}selected{{end}}>二级·官方账号与准官方</option>
+                        <option value="3" {{if eq $src.Tier 3}}selected{{end}}>三级·媒体与个人</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label>挂载关注领域（至少选一个）</label>
+                      <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                        {{range $.Interests}}
+                          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;">
+                            <input type="checkbox" name="interest_ids" value="{{.ID}}" {{if hasID $src.InterestIDs .ID}}checked{{end}} />
+                            <span>{{.Name}}</span>
+                          </label>
+                        {{end}}
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label style="display:inline-flex;align-items:center;gap:6px;">
+                        <input type="checkbox" name="enabled" {{if $src.Enabled}}checked{{end}} />
+                        <span>启用该信源</span>
+                      </label>
+                    </div>
+                    <button class="btn btn-primary btn-sm" type="submit">保存信源修改</button>
+                  </form>
+                </details>
               </div>
             {{end}}
           </div>
@@ -100,11 +184,11 @@
             </select>
           </div>
           <div class="field">
-            <label>挂载关注领域（可多选）</label>
+            <label>挂载关注领域（至少选一个，可多选）</label>
             <div style="display:flex;flex-wrap:wrap;gap:8px;">
               {{range .Interests}}
                 <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;">
-                  <input type="checkbox" name="interest_ids" value="{{.ID}}" />
+                  <input type="checkbox" name="create_interest_ids" value="{{.ID}}" />
                   <span>{{.Name}}</span>
                 </label>
               {{end}}
@@ -121,6 +205,47 @@
   </div>
 </div>
 <script>
+  function interestPayloadFromForm(form, enabledOverride) {
+    var fd = new FormData(form);
+    return {
+      name: String(fd.get('name') || '').trim(),
+      slug: String(fd.get('slug') || '').trim(),
+      visibility: String(fd.get('visibility') || 'private'),
+      selection_mode: String(fd.get('selection_mode') || 'per_item'),
+      selection_prompt: String(fd.get('selection_prompt') || '').trim(),
+      threshold_tier1: Number(fd.get('threshold_tier1') || 60),
+      threshold_tier2: Number(fd.get('threshold_tier2') || 65),
+      threshold_tier3: Number(fd.get('threshold_tier3') || 76),
+      enabled: typeof enabledOverride === 'boolean' ? enabledOverride : form.querySelector('input[name="enabled"]').checked
+    };
+  }
+  async function updateInterest(e, id) {
+    e.preventDefault();
+    var res = await fetch('/admin/api/interests/' + id, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(interestPayloadFromForm(e.target))
+    });
+    if (res.ok) { window.location.reload(); }
+    else { var d = await res.json(); alert('保存失败：' + (d.error || res.status)); }
+  }
+  async function toggleInterestEnabled(id, nextEnabled) {
+    var form = document.getElementById('interest-form-' + id);
+    if (!form) return;
+    var res = await fetch('/admin/api/interests/' + id, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(interestPayloadFromForm(form, nextEnabled))
+    });
+    if (res.ok) { window.location.reload(); }
+    else { var d = await res.json(); alert('更新失败：' + (d.error || res.status)); }
+  }
+  async function deleteInterest(id) {
+    if (!confirm('确认删除该关注领域？')) return;
+    var res = await fetch('/admin/api/interests/' + id, { method: 'DELETE' });
+    if (res.ok) { window.location.reload(); }
+    else { var d = await res.json(); alert('删除失败：' + (d.error || res.status)); }
+  }
   async function previewRSS() {
     var url = document.getElementById('src-url').value.trim();
     var out = document.getElementById('preview-output');
@@ -143,14 +268,26 @@
     list.style.paddingLeft = '16px';
     data.slice(0, 5).forEach(function(item) {
       var li = document.createElement('li');
-      li.textContent = item.title;
+      li.style.marginBottom = '8px';
+      var titleEl = document.createElement('div');
+      titleEl.style.fontWeight = '600';
+      titleEl.textContent = item.title;
+      li.appendChild(titleEl);
+      if (item.body) {
+        var bodyEl = document.createElement('div');
+        bodyEl.className = 'muted';
+        bodyEl.style.marginTop = '2px';
+        bodyEl.textContent = item.body.length > 180 ? item.body.slice(0, 180) + '…' : item.body;
+        li.appendChild(bodyEl);
+      }
       list.appendChild(li);
     });
     out.appendChild(list);
   }
   async function createSource(e) {
     e.preventDefault();
-    var ids = Array.from(document.querySelectorAll('input[name="interest_ids"]:checked')).map(function(el) { return Number(el.value); });
+    var ids = Array.from(document.querySelectorAll('input[name="create_interest_ids"]:checked')).map(function(el) { return Number(el.value); });
+    if (ids.length === 0) { alert('请至少选择一个挂载的关注领域'); return; }
     var res = await fetch('/admin/api/sources', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -159,6 +296,27 @@
         kind: 'rss',
         url: document.getElementById('src-url').value.trim(),
         tier: Number(document.getElementById('src-tier').value),
+        interest_ids: ids
+      })
+    });
+    if (res.ok) { window.location.reload(); }
+    else { var d = await res.json(); alert('保存失败：' + (d.error || res.status)); }
+  }
+  async function updateSource(e, id) {
+    e.preventDefault();
+    var form = e.target;
+    var fd = new FormData(form);
+    var ids = Array.from(form.querySelectorAll('input[name="interest_ids"]:checked')).map(function(el) { return Number(el.value); });
+    if (ids.length === 0) { alert('请至少选择一个挂载的关注领域'); return; }
+    var res = await fetch('/admin/api/sources/' + id, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: String(fd.get('name') || '').trim(),
+        kind: 'rss',
+        url: String(fd.get('url') || '').trim(),
+        tier: Number(fd.get('tier') || 3),
+        enabled: form.querySelector('input[name="enabled"]').checked,
         interest_ids: ids
       })
     });

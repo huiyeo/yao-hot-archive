@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"time"
 
@@ -14,12 +15,13 @@ import (
 func (s *Store) InsertMaterialIfNew(ctx context.Context, m domain.Material) (bool, error) {
 	pubTS := m.PublishedAt.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 	colTS := m.CollectedAt.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
+	canon := sql.NullString{String: m.CanonicalURL, Valid: m.CanonicalURL != ""}
 
 	res, err := s.db.ExecContext(ctx, `
 INSERT OR IGNORE INTO materials (
 	source_id, title, url, canonical_url, content_fingerprint, body, published_at, collected_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.SourceID, m.Title, m.URL, m.CanonicalURL, m.ContentFingerprint, m.Body, pubTS, colTS,
+		m.SourceID, m.Title, m.URL, canon, m.ContentFingerprint, m.Body, pubTS, colTS,
 	)
 	if err != nil {
 		return false, fmt.Errorf("insert material: %w", err)
@@ -42,7 +44,7 @@ func (s *Store) ListMaterials(ctx context.Context, ownerView bool, limit int) ([
 
 	query := `
 SELECT m.id, m.source_id, src.name, src.tier,
-       m.title, m.url, m.canonical_url, m.content_fingerprint,
+       m.title, m.url, COALESCE(m.canonical_url, ''), m.content_fingerprint,
        m.body, m.published_at, m.collected_at
 FROM materials m
 JOIN sources src ON src.id = m.source_id`

@@ -1,7 +1,6 @@
 package web
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -19,7 +18,7 @@ type sourcePayload struct {
 	InterestIDs []int64           `json:"interest_ids"`
 }
 
-func normalizeSourcePayload(p sourcePayload, defaultEnabled bool) (domain.Source, error) {
+func normalizeSourcePayload(p sourcePayload) (domain.Source, error) {
 	name := strings.TrimSpace(p.Name)
 	rawURL := strings.TrimSpace(p.URL)
 	if name == "" || rawURL == "" {
@@ -39,7 +38,16 @@ func normalizeSourcePayload(p sourcePayload, defaultEnabled bool) (domain.Source
 	if !tier.Valid() {
 		return domain.Source{}, errors.New("tier must be 1, 2, or 3")
 	}
-	enabled := defaultEnabled
+	validIDs := make([]int64, 0, len(p.InterestIDs))
+	for _, id := range p.InterestIDs {
+		if id > 0 {
+			validIDs = append(validIDs, id)
+		}
+	}
+	if len(validIDs) == 0 {
+		return domain.Source{}, errors.New("at least one interest_id is required")
+	}
+	enabled := true
 	if p.Enabled != nil {
 		enabled = *p.Enabled
 	}
@@ -49,7 +57,7 @@ func normalizeSourcePayload(p sourcePayload, defaultEnabled bool) (domain.Source
 		URL:         rawURL,
 		Tier:        tier,
 		Enabled:     enabled,
-		InterestIDs: p.InterestIDs,
+		InterestIDs: validIDs,
 	}, nil
 }
 
@@ -64,11 +72,11 @@ func (s *Server) handleListSourcesAPI(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateSourceAPI(w http.ResponseWriter, r *http.Request) {
 	var p sourcePayload
-	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+	if err := decodeJSON(w, r, &p); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
-	in, err := normalizeSourcePayload(p, true)
+	in, err := normalizeSourcePayload(p)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -88,11 +96,11 @@ func (s *Server) handleUpdateSourceAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var p sourcePayload
-	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+	if err := decodeJSON(w, r, &p); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
-	in, err := normalizeSourcePayload(p, true)
+	in, err := normalizeSourcePayload(p)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -106,19 +114,6 @@ func (s *Server) handleUpdateSourceAPI(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, updated)
 }
 
-func (s *Server) handleDeleteSourceAPI(w http.ResponseWriter, r *http.Request) {
-	id, err := parsePathID(r)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
-		return
-	}
-	if err := s.store.DeleteSource(r.Context(), id); err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
 type previewPayload struct {
 	Kind domain.SourceKind `json:"kind"`
 	URL  string            `json:"url"`
@@ -126,7 +121,7 @@ type previewPayload struct {
 
 func (s *Server) handlePreviewSourceAPI(w http.ResponseWriter, r *http.Request) {
 	var p previewPayload
-	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+	if err := decodeJSON(w, r, &p); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
