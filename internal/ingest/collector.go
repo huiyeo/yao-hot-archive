@@ -22,11 +22,14 @@ const (
 	maxPreviewWebItems          = 10
 )
 
-// ErrResponseTooLarge indicates an external response exceeded the configured byte cap.
-var ErrResponseTooLarge = errors.New("source response exceeds max body limit")
-
-// ErrSourceBusy indicates a collection for the same 信源 is already running.
-var ErrSourceBusy = errors.New("source collection already in progress")
+var (
+	// ErrResponseTooLarge indicates an external response exceeded the configured byte cap.
+	ErrResponseTooLarge = errors.New("source response exceeds max body limit")
+	// ErrSourceBusy indicates a collection for the same 信源 is already running.
+	ErrSourceBusy = errors.New("source collection already in progress")
+	// ErrSourceNotPullable indicates a manual pull was requested on a 外部推送 信源.
+	ErrSourceNotPullable = errors.New("push source cannot be pulled")
+)
 
 // CollectorOptions configures resource limits and external endpoint seams for Collector.
 type CollectorOptions struct {
@@ -34,6 +37,11 @@ type CollectorOptions struct {
 	MaxConcurrency    int
 	JinaReaderBaseURL string
 	JinaAPIKey        string
+}
+
+type fetchOptions struct {
+	UseJina    bool
+	PreferHTML bool
 }
 
 // Collector fetches external 信源 via the injected HTTP client and Clock seams,
@@ -49,6 +57,9 @@ type Collector struct {
 
 	activeMu sync.Mutex
 	active   map[int64]bool
+
+	pushLockMu sync.Mutex
+	pushLocks  map[int64]*sync.Mutex
 }
 
 // NewCollector creates a Collector wired to the external HTTP and Clock seams.
@@ -78,6 +89,7 @@ func NewCollector(httpClient *http.Client, st *store.Store, clk clock.Clock, opt
 		jinaAPIKey:   strings.TrimSpace(opts.JinaAPIKey),
 		sem:          make(chan struct{}, opts.MaxConcurrency),
 		active:       make(map[int64]bool),
+		pushLocks:    make(map[int64]*sync.Mutex),
 	}
 }
 
@@ -86,14 +98,13 @@ func (c *Collector) MaxConcurrency() int {
 	return cap(c.sem)
 }
 
-// PreviewSource fetches and parses a 信源 without persisting anything to SQLite.
+// PreviewSource fetches and parses a pullable 信源 without persisting anything to SQLite.
 func (c *Collector) PreviewSource(ctx context.Context, kind domain.SourceKind, sourceURL string, cfg domain.SourceConfig) ([]domain.PreviewMaterial, error) {
 	switch kind {
 	case domain.SourceKindRSS:
 		return c.previewRSS(ctx, sourceURL, cfg)
 	case domain.SourceKindWebList:
-		items, _, err := c.fetchWebListMaterials(ctx, sourceURL, cfg, false, maxPreviewWebItems)
-		return items, err
+		return c.previewWebList(ctx, sourceURL, cfg)
 	case domain.SourceKindJSON:
 		return c.previewJSON(ctx, sourceURL, cfg)
 	default:
@@ -101,25 +112,23 @@ func (c *Collector) PreviewSource(ctx context.Context, kind domain.SourceKind, s
 	}
 }
 
-// CollectSource fetches a configured 信源, enforces per-source daily limit,
+// CollectSource fetches a configured pullable 信源, enforces per-source daily limit,
 // inserts deduplicated 资料 into SQLite, and records run status.
 func (c *Collector) CollectSource(ctx context.Context, sourceID int64) (domain.CollectResult, error) {
+	src, err := c.store.GetSource(ctx, sourceID)
+	if err != nil {
+		return domain.CollectResult{}, err
+	}
+	if src.Kind == domain.SourceKindPush {
+		return domain.CollectResult{}, ErrSourceNotPullable
+	}
+
 	if !c.tryMarkActive(sourceID) {
 		return domain.CollectResult{}, ErrSourceBusy
 	}
 	defer c.unmarkActive(sourceID)
 
-	src, err := c.store.GetSource(ctx, sourceID)
-	if err != nil {
-		return domain.CollectResult{}, err
-	}
 	collectedAt := c.clk.Now()
-
-	if src.Kind == domain.SourceKindPush {
-		err := errors.New("push source cannot be pulled")
-		_ = c.store.RecordSourceRun(ctx, src.ID, collectedAt, 0, err.Error())
-		return domain.CollectResult{}, err
-	}
 
 	remaining, err := c.remainingDailyQuota(ctx, src, collectedAt)
 	if err != nil {
@@ -135,16 +144,17 @@ func (c *Collector) CollectSource(ctx context.Context, sourceID int64) (domain.C
 	}
 
 	var (
-		res    domain.CollectResult
-		runErr error
+		res        domain.CollectResult
+		partialErr string
+		runErr     error
 	)
 	switch src.Kind {
 	case domain.SourceKindRSS:
-		res, runErr = c.collectRSS(ctx, src, collectedAt, remaining)
+		res, partialErr, runErr = c.collectRSS(ctx, src, collectedAt, remaining)
 	case domain.SourceKindWebList:
-		res, runErr = c.collectWebList(ctx, src, collectedAt, remaining)
+		res, partialErr, runErr = c.collectWebList(ctx, src, collectedAt, remaining)
 	case domain.SourceKindJSON:
-		res, runErr = c.collectJSON(ctx, src, collectedAt, remaining)
+		res, partialErr, runErr = c.collectJSON(ctx, src, collectedAt, remaining)
 	default:
 		runErr = fmt.Errorf("unsupported source kind %q", src.Kind)
 	}
@@ -153,7 +163,7 @@ func (c *Collector) CollectSource(ctx context.Context, sourceID int64) (domain.C
 		_ = c.store.RecordSourceRun(ctx, src.ID, collectedAt, res.Inserted, runErr.Error())
 		return domain.CollectResult{}, runErr
 	}
-	if err := c.store.RecordSourceRun(ctx, src.ID, collectedAt, res.Inserted, ""); err != nil {
+	if err := c.store.RecordSourceRun(ctx, src.ID, collectedAt, res.Inserted, partialErr); err != nil {
 		return domain.CollectResult{}, err
 	}
 	return res, nil
@@ -161,7 +171,7 @@ func (c *Collector) CollectSource(ctx context.Context, sourceID int64) (domain.C
 
 func (c *Collector) remainingDailyQuota(ctx context.Context, src domain.Source, now time.Time) (int, error) {
 	if src.DailyLimit <= 0 {
-		return 0, nil // 0 means unlimited
+		return 0, nil
 	}
 	used, err := c.store.CountMaterialsCollectedOnDay(ctx, src.ID, now)
 	if err != nil {
@@ -174,104 +184,70 @@ func (c *Collector) remainingDailyQuota(ctx context.Context, src domain.Source, 
 	return rem, nil
 }
 
-func (c *Collector) persistMaterials(ctx context.Context, src domain.Source, items []domain.PreviewMaterial, collectedAt time.Time, remaining int) (domain.CollectResult, error) {
-	result := domain.CollectResult{
+// materialCandidate represents a candidate 资料 before optional lazy detail/body fetching.
+type materialCandidate struct {
+	CanonicalURL string
+	Resolve      func(ctx context.Context) (domain.PreviewMaterial, bool, error)
+}
+
+// collectCandidates enforces canonical-URL dedup, per-source daily quota, and unified persistence
+// across RSS, web_list, JSON API, and external push ingestion paths.
+func (c *Collector) collectCandidates(
+	ctx context.Context,
+	src domain.Source,
+	candidates []materialCandidate,
+	collectedAt time.Time,
+	remaining int,
+) (result domain.CollectResult, partialErr string, err error) {
+	result = domain.CollectResult{
 		SourceID: src.ID,
-		Fetched:  len(items),
+		Fetched:  len(candidates),
 	}
-	for _, it := range items {
-		if src.DailyLimit > 0 && result.Inserted >= remaining {
-			// Still classify already-known canonical URLs as duplicate rather than skipped if cheap,
-			// otherwise count as skipped by daily limit.
-			if it.CanonicalURL != "" {
-				if exists, err := c.store.MaterialCanonicalURLExists(ctx, it.CanonicalURL); err == nil && exists {
-					result.Duplicate++
-					continue
-				}
+	var firstItemErr error
+
+	for _, cand := range candidates {
+		if cand.CanonicalURL != "" {
+			exists, checkErr := c.store.MaterialCanonicalURLExists(ctx, cand.CanonicalURL)
+			if checkErr != nil {
+				return result, "", checkErr
 			}
-			result.SkippedByLimit++
-			continue
-		}
-		mat := domain.Material{
-			SourceID:           src.ID,
-			Title:              it.Title,
-			URL:                it.URL,
-			CanonicalURL:       it.CanonicalURL,
-			ContentFingerprint: ContentFingerprint(it.Title, it.Body),
-			Body:               it.Body,
-			PublishedAt:        it.PublishedAt,
-			CollectedAt:        collectedAt,
-		}
-		inserted, err := c.store.InsertMaterialIfNew(ctx, mat)
-		if err != nil {
-			return result, err
-		}
-		if inserted {
-			result.Inserted++
-		} else {
-			result.Duplicate++
-		}
-	}
-	return result, nil
-}
-
-func (c *Collector) collectWebList(ctx context.Context, src domain.Source, collectedAt time.Time, remaining int) (domain.CollectResult, error) {
-	listData, _, err := c.fetchURL(ctx, src.URL, src.Config.UseJinaReader, true)
-	if err != nil {
-		return domain.CollectResult{}, err
-	}
-	entries, err := extractWebListLinks(listData, src.URL, src.Config)
-	if err != nil {
-		return domain.CollectResult{}, err
-	}
-
-	result := domain.CollectResult{
-		SourceID: src.ID,
-		Fetched:  len(entries),
-	}
-	for _, entry := range entries {
-		exists, err := c.store.MaterialCanonicalURLExists(ctx, entry.CanonicalURL)
-		if err != nil {
-			return result, err
-		}
-		if exists {
-			result.Duplicate++
-			continue
+			if exists {
+				result.Duplicate++
+				continue
+			}
 		}
 		if src.DailyLimit > 0 && result.Inserted >= remaining {
 			result.SkippedByLimit++
 			continue
 		}
 
-		articleData, ct, err := c.fetchURL(ctx, entry.URL, src.Config.UseJinaReader, false)
-		if err != nil {
-			return result, err
+		item, ok, resolveErr := cand.Resolve(ctx)
+		if resolveErr != nil {
+			if errors.Is(resolveErr, ErrResponseTooLarge) {
+				return result, "", resolveErr
+			}
+			if firstItemErr == nil {
+				firstItemErr = resolveErr
+			}
+			continue
 		}
-		body, fallbackTitle, err := extractArticleContent(articleData, ct, src.Config.ContentSelector)
-		if err != nil {
-			return result, err
-		}
-		title := entry.Title
-		if title == "" {
-			title = fallbackTitle
-		}
-		if title == "" && body == "" {
+		if !ok {
 			continue
 		}
 
 		mat := domain.Material{
 			SourceID:           src.ID,
-			Title:              title,
-			URL:                entry.URL,
-			CanonicalURL:       entry.CanonicalURL,
-			ContentFingerprint: ContentFingerprint(title, body),
-			Body:               body,
-			PublishedAt:        collectedAt,
+			Title:              item.Title,
+			URL:                item.URL,
+			CanonicalURL:       item.CanonicalURL,
+			ContentFingerprint: ContentFingerprint(item.Title, item.Body),
+			Body:               item.Body,
+			PublishedAt:        item.PublishedAt,
 			CollectedAt:        collectedAt,
 		}
-		inserted, err := c.store.InsertMaterialIfNew(ctx, mat)
-		if err != nil {
-			return result, err
+		inserted, insErr := c.store.InsertMaterialIfNew(ctx, mat)
+		if insErr != nil {
+			return result, "", insErr
 		}
 		if inserted {
 			result.Inserted++
@@ -279,17 +255,39 @@ func (c *Collector) collectWebList(ctx context.Context, src domain.Source, colle
 			result.Duplicate++
 		}
 	}
-	return result, nil
+
+	if firstItemErr != nil {
+		if result.Inserted == 0 && result.Duplicate == 0 && result.SkippedByLimit == 0 {
+			return result, "", firstItemErr
+		}
+		return result, firstItemErr.Error(), nil
+	}
+	return result, "", nil
 }
 
-func (c *Collector) fetchURL(ctx context.Context, rawURL string, useJina bool, preferHTML bool) ([]byte, string, error) {
+func (c *Collector) persistMaterials(ctx context.Context, src domain.Source, items []domain.PreviewMaterial, collectedAt time.Time, remaining int) (domain.CollectResult, error) {
+	candidates := make([]materialCandidate, len(items))
+	for i := range items {
+		it := items[i]
+		candidates[i] = materialCandidate{
+			CanonicalURL: it.CanonicalURL,
+			Resolve: func(context.Context) (domain.PreviewMaterial, bool, error) {
+				return it, true, nil
+			},
+		}
+	}
+	res, _, err := c.collectCandidates(ctx, src, candidates, collectedAt, remaining)
+	return res, err
+}
+
+func (c *Collector) fetch(ctx context.Context, rawURL string, opts fetchOptions) ([]byte, string, error) {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
 		return nil, "", errors.New("source url is required")
 	}
 
 	targetURL := trimmed
-	if useJina {
+	if opts.UseJina {
 		targetURL = c.jinaBaseURL + "/" + trimmed
 	}
 
@@ -305,15 +303,15 @@ func (c *Collector) fetchURL(ctx context.Context, rawURL string, useJina bool, p
 		return nil, "", fmt.Errorf("build source request: %w", err)
 	}
 	req.Header.Set("User-Agent", "yao-hot/0.1 (+https://hot.524070.xyz)")
-	if preferHTML {
+	if opts.PreferHTML {
 		req.Header.Set("Accept", "text/html, application/xhtml+xml, application/xml;q=0.9, */*;q=0.1")
-		if useJina {
+		if opts.UseJina {
 			req.Header.Set("X-Return-Format", "html")
 		}
 	} else {
 		req.Header.Set("Accept", "application/rss+xml, application/atom+xml, application/json, text/html, text/plain;q=0.9, */*;q=0.1")
 	}
-	if useJina && c.jinaAPIKey != "" {
+	if opts.UseJina && c.jinaAPIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.jinaAPIKey)
 	}
 
@@ -352,4 +350,17 @@ func (c *Collector) unmarkActive(sourceID int64) {
 	c.activeMu.Lock()
 	defer c.activeMu.Unlock()
 	delete(c.active, sourceID)
+}
+
+func (c *Collector) lockPushSource(sourceID int64) func() {
+	c.pushLockMu.Lock()
+	mu, ok := c.pushLocks[sourceID]
+	if !ok {
+		mu = &sync.Mutex{}
+		c.pushLocks[sourceID] = mu
+	}
+	c.pushLockMu.Unlock()
+
+	mu.Lock()
+	return mu.Unlock
 }

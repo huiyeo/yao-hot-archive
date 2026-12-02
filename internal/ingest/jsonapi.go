@@ -18,34 +18,47 @@ import (
 const defaultJSONMaxItems = 30
 
 func (c *Collector) previewJSON(ctx context.Context, sourceURL string, cfg domain.SourceConfig) ([]domain.PreviewMaterial, error) {
-	maxItems := cfg.MaxItems
-	if maxItems <= 0 {
-		maxItems = defaultJSONMaxItems
-	}
+	maxItems := defaultJSONMaxItems
 	if strings.TrimSpace(cfg.ItemURLTemplate) != "" && maxItems > maxPreviewWebItems {
 		maxItems = maxPreviewWebItems
 	}
-	items, err := c.fetchJSONMaterials(ctx, sourceURL, cfg, maxItems, c.clk.Now())
+	candidates, err := c.buildJSONCandidates(ctx, sourceURL, cfg, maxItems, c.clk.Now())
 	if err != nil {
 		return nil, err
 	}
-	return items, nil
+	out := make([]domain.PreviewMaterial, 0, len(candidates))
+	var firstErr error
+	for _, cand := range candidates {
+		mat, ok, err := cand.Resolve(ctx)
+		if err != nil {
+			if errors.Is(err, ErrResponseTooLarge) {
+				return nil, err
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if ok {
+			out = append(out, mat)
+		}
+	}
+	if len(out) == 0 && firstErr != nil {
+		return nil, firstErr
+	}
+	return out, nil
 }
 
-func (c *Collector) collectJSON(ctx context.Context, src domain.Source, collectedAt time.Time, remaining int) (domain.CollectResult, error) {
-	maxItems := src.Config.MaxItems
-	if maxItems <= 0 {
-		maxItems = defaultJSONMaxItems
-	}
-	items, err := c.fetchJSONMaterials(ctx, src.URL, src.Config, maxItems, collectedAt)
+func (c *Collector) collectJSON(ctx context.Context, src domain.Source, collectedAt time.Time, remaining int) (domain.CollectResult, string, error) {
+	candidates, err := c.buildJSONCandidates(ctx, src.URL, src.Config, defaultJSONMaxItems, collectedAt)
 	if err != nil {
-		return domain.CollectResult{}, err
+		return domain.CollectResult{}, "", err
 	}
-	return c.persistMaterials(ctx, src, items, collectedAt, remaining)
+	return c.collectCandidates(ctx, src, candidates, collectedAt, remaining)
 }
 
-func (c *Collector) fetchJSONMaterials(ctx context.Context, sourceURL string, cfg domain.SourceConfig, maxItems int, fallbackTime time.Time) ([]domain.PreviewMaterial, error) {
-	raw, _, err := c.fetchURL(ctx, sourceURL, false, false)
+func (c *Collector) buildJSONCandidates(ctx context.Context, sourceURL string, cfg domain.SourceConfig, maxItems int, fallbackTime time.Time) ([]materialCandidate, error) {
+	raw, _, err := c.fetch(ctx, sourceURL, fetchOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +92,6 @@ func (c *Collector) fetchJSONMaterials(ctx context.Context, sourceURL string, cf
 	bodyField := strings.TrimSpace(cfg.BodyField)
 	pubField := strings.TrimSpace(cfg.PublishedField)
 	itemTmpl := strings.TrimSpace(cfg.ItemURLTemplate)
-
 	baseURL, _ := url.Parse(strings.TrimSpace(sourceURL))
 
 	limit := len(arr)
@@ -87,70 +99,85 @@ func (c *Collector) fetchJSONMaterials(ctx context.Context, sourceURL string, cf
 		limit = maxItems
 	}
 
-	out := make([]domain.PreviewMaterial, 0, limit)
+	candidates := make([]materialCandidate, 0, limit)
 	for i := 0; i < limit; i++ {
 		elem := arr[i]
-		var obj map[string]any
-
 		if itemTmpl != "" {
 			idStr := extractItemID(elem)
 			if idStr == "" {
 				continue
 			}
 			detailURL := strings.ReplaceAll(itemTmpl, "{id}", url.PathEscape(idStr))
-			detailRaw, _, err := c.fetchURL(ctx, detailURL, false, false)
-			if err != nil {
-				return nil, err
-			}
-			decoded, err := decodeJSONAny(detailRaw)
-			if err != nil {
-				return nil, fmt.Errorf("parse json detail %s: %w", detailURL, err)
-			}
-			m, ok := decoded.(map[string]any)
-			if !ok {
-				continue
-			}
-			obj = m
-		} else {
-			m, ok := elem.(map[string]any)
-			if !ok {
-				continue
-			}
-			obj = m
-		}
-
-		rawTitle := jsonStringAt(obj, titleField)
-		rawLink := jsonStringAt(obj, urlField)
-		if rawLink != "" && baseURL != nil {
-			if parsed, err := url.Parse(rawLink); err == nil && !parsed.IsAbs() {
-				rawLink = baseURL.ResolveReference(parsed).String()
-			}
-		}
-		rawBody := ""
-		if bodyField != "" {
-			rawBody = jsonStringAt(obj, bodyField)
-		}
-		pubTime := fallbackTime.In(clock.ShanghaiLocation)
-		if pubField != "" {
-			if v, ok := lookupJSONPath(obj, pubField); ok {
-				pubTime = parseJSONTimestamp(v, fallbackTime)
-			}
-		}
-
-		title := cleanText(rawTitle)
-		link := strings.TrimSpace(rawLink)
-		if title == "" && link == "" {
+			candidates = append(candidates, materialCandidate{
+				Resolve: func(ctx context.Context) (domain.PreviewMaterial, bool, error) {
+					detailRaw, _, err := c.fetch(ctx, detailURL, fetchOptions{})
+					if err != nil {
+						return domain.PreviewMaterial{}, false, err
+					}
+					decoded, err := decodeJSONAny(detailRaw)
+					if err != nil {
+						return domain.PreviewMaterial{}, false, fmt.Errorf("parse json detail %s: %w", detailURL, err)
+					}
+					obj, ok := decoded.(map[string]any)
+					if !ok {
+						return domain.PreviewMaterial{}, false, nil
+					}
+					mat, ok := mapJSONObjectToMaterial(obj, baseURL, titleField, urlField, bodyField, pubField, fallbackTime)
+					return mat, ok, nil
+				},
+			})
 			continue
 		}
-		out = append(out, domain.PreviewMaterial{
-			Title:        title,
-			URL:          link,
-			CanonicalURL: CanonicalizeURL(link),
-			Body:         stripHTML(rawBody),
-			PublishedAt:  pubTime,
+
+		obj, ok := elem.(map[string]any)
+		if !ok {
+			continue
+		}
+		mat, ok := mapJSONObjectToMaterial(obj, baseURL, titleField, urlField, bodyField, pubField, fallbackTime)
+		if !ok {
+			continue
+		}
+		candidates = append(candidates, materialCandidate{
+			CanonicalURL: mat.CanonicalURL,
+			Resolve: func(context.Context) (domain.PreviewMaterial, bool, error) {
+				return mat, true, nil
+			},
 		})
 	}
-	return out, nil
+	return candidates, nil
+}
+
+func mapJSONObjectToMaterial(obj map[string]any, baseURL *url.URL, titleField, urlField, bodyField, pubField string, fallbackTime time.Time) (domain.PreviewMaterial, bool) {
+	rawTitle := jsonStringAt(obj, titleField)
+	rawLink := jsonStringAt(obj, urlField)
+	if rawLink != "" && baseURL != nil {
+		if parsed, err := url.Parse(rawLink); err == nil && !parsed.IsAbs() {
+			rawLink = baseURL.ResolveReference(parsed).String()
+		}
+	}
+	rawBody := ""
+	if bodyField != "" {
+		rawBody = jsonStringAt(obj, bodyField)
+	}
+	pubTime := fallbackTime.In(clock.ShanghaiLocation)
+	if pubField != "" {
+		if v, ok := lookupJSONPath(obj, pubField); ok {
+			pubTime = parseJSONTimestamp(v, fallbackTime)
+		}
+	}
+
+	title := cleanText(rawTitle)
+	link := strings.TrimSpace(rawLink)
+	if title == "" && link == "" {
+		return domain.PreviewMaterial{}, false
+	}
+	return domain.PreviewMaterial{
+		Title:        title,
+		URL:          link,
+		CanonicalURL: CanonicalizeURL(link),
+		Body:         stripHTML(rawBody),
+		PublishedAt:  pubTime,
+	}, true
 }
 
 func decodeJSONAny(raw []byte) (any, error) {

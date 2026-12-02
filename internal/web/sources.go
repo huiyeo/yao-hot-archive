@@ -179,10 +179,10 @@ func (s *Server) handleUpdateSourceAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 type previewPayload struct {
-	Kind      domain.SourceKind   `json:"kind"`
-	URL       string              `json:"url"`
-	Config    domain.SourceConfig `json:"config"`
-	Materials []ingest.PushItem   `json:"materials"`
+	Kind      domain.SourceKind     `json:"kind"`
+	URL       string                `json:"url"`
+	Config    domain.SourceConfig   `json:"config"`
+	Materials []ingest.PushMaterial `json:"materials"`
 }
 
 func (s *Server) handlePreviewSourceAPI(w http.ResponseWriter, r *http.Request) {
@@ -199,7 +199,7 @@ func (s *Server) handlePreviewSourceAPI(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if p.Kind == domain.SourceKindPush {
-		items, err := ingest.NormalizePushItems(p.Materials, s.clk.Now())
+		items, err := ingest.NormalizePushMaterials(p.Materials, s.clk.Now())
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
@@ -223,11 +223,16 @@ func (s *Server) handleCollectSourceAPI(w http.ResponseWriter, r *http.Request) 
 	}
 	res, err := s.collector.CollectSource(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
 			writeStoreError(w, err)
-			return
+		case errors.Is(err, ingest.ErrSourceNotPullable):
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		case errors.Is(err, ingest.ErrSourceBusy):
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		default:
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		}
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -247,11 +252,11 @@ func (s *Server) handleCollectSourceForm(w http.ResponseWriter, r *http.Request)
 }
 
 type externalPushPayload struct {
-	Title       string            `json:"title"`
-	URL         string            `json:"url"`
-	Body        string            `json:"body"`
-	PublishedAt string            `json:"published_at"`
-	Materials   []ingest.PushItem `json:"materials"`
+	Title       string                `json:"title"`
+	URL         string                `json:"url"`
+	Body        string                `json:"body"`
+	PublishedAt string                `json:"published_at"`
+	Materials   []ingest.PushMaterial `json:"materials"`
 }
 
 func extractPushToken(r *http.Request) string {
@@ -264,8 +269,13 @@ func extractPushToken(r *http.Request) string {
 
 func (s *Server) handleExternalPushAPI(w http.ResponseWriter, r *http.Request) {
 	token := extractPushToken(r)
-	if token == "" {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+	src, err := s.collector.AuthenticatePushToken(r.Context(), token)
+	if err != nil {
+		if errors.Is(err, ingest.ErrInvalidPushToken) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "authentication failed"})
 		return
 	}
 
@@ -275,9 +285,9 @@ func (s *Server) handleExternalPushAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items := p.Materials
-	if len(items) == 0 && (strings.TrimSpace(p.Title) != "" || strings.TrimSpace(p.URL) != "") {
-		items = []ingest.PushItem{{
+	materials := p.Materials
+	if len(materials) == 0 && (strings.TrimSpace(p.Title) != "" || strings.TrimSpace(p.URL) != "") {
+		materials = []ingest.PushMaterial{{
 			Title:       p.Title,
 			URL:         p.URL,
 			Body:        p.Body,
@@ -285,13 +295,13 @@ func (s *Server) handleExternalPushAPI(w http.ResponseWriter, r *http.Request) {
 		}}
 	}
 
-	res, err := s.collector.IngestPush(r.Context(), token, items)
+	res, err := s.collector.IngestPushForSource(r.Context(), src, materials)
 	if err != nil {
-		if errors.Is(err, ingest.ErrInvalidPushToken) {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		if errors.Is(err, ingest.ErrInvalidPushPayload) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

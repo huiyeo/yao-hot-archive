@@ -982,3 +982,144 @@ func TestSchedulerIntervalsDailyLimitAndAdminStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewRegressionGuards(t *testing.T) {
+	h := testkit.NewHarness(t)
+	owner := h.LoginAsOwner()
+	guest := h.NewClient()
+
+	aiID := mustCreateInterest(t, h, owner, map[string]any{"name": "AI", "slug": "ai", "visibility": "public"})
+
+	// 1. Invalid push token with malformed JSON must return 401 (auth before body decode).
+	badReq, _ := http.NewRequest(http.MethodPost, h.Server.URL+"/api/push", strings.NewReader("{not-valid-json"))
+	badReq.Header.Set("Authorization", "Bearer bad-token")
+	badResp, err := guest.Do(badReq)
+	if err != nil {
+		t.Fatalf("POST /api/push invalid token: %v", err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for invalid token even with malformed JSON, got %d", badResp.StatusCode)
+	}
+
+	// 2. Duplicate push_token must be rejected with 409 Conflict.
+	sharedToken := "unique-fixed-push-token-123"
+	pushSrcID := mustCreateSource(t, h, owner, map[string]any{
+		"name":         "推送源甲",
+		"kind":         "push",
+		"tier":         2,
+		"daily_limit":  3,
+		"push_token":   sharedToken,
+		"interest_ids": []int64{aiID},
+	})
+	dupResp, dupBody := h.DoJSON(owner, http.MethodPost, "/admin/api/sources", map[string]any{
+		"name":         "推送源乙",
+		"kind":         "push",
+		"tier":         2,
+		"push_token":   sharedToken,
+		"interest_ids": []int64{aiID},
+	})
+	if dupResp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for duplicate push_token, got %d: %s", dupResp.StatusCode, string(dupBody))
+	}
+
+	// 3. Concurrent POST /api/push calls must strictly respect daily_limit=3.
+	var wg sync.WaitGroup
+	var totalInserted atomic.Int32
+	for i := 1; i <= 8; i++ {
+		idx := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			payload := fmt.Sprintf(`{"title":"并发推送 %d","url":"https://example.com/cpush-%d","body":"正文 %d"}`, idx, idx, idx)
+			req, _ := http.NewRequest(http.MethodPost, h.Server.URL+"/api/push", strings.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+sharedToken)
+			resp, err := guest.Do(req)
+			if err != nil {
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				var res domain.CollectResult
+				if json.NewDecoder(resp.Body).Decode(&res) == nil {
+					totalInserted.Add(int32(res.Inserted))
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if got := totalInserted.Load(); got != 3 {
+		t.Fatalf("concurrent push exceeded or missed daily_limit=3: totalInserted=%d", got)
+	}
+
+	// 4. Attempting to pull a push source returns 400 and does NOT clobber its last_error.
+	pullPushResp, _ := h.DoJSON(owner, http.MethodPost, fmt.Sprintf("/admin/api/sources/%d/collect", pushSrcID), nil)
+	if pullPushResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 pulling push source, got %d", pullPushResp.StatusCode)
+	}
+	_, listRaw := h.DoJSON(owner, http.MethodGet, "/admin/api/sources", nil)
+	var srcs []domain.Source
+	_ = json.Unmarshal(listRaw, &srcs)
+	for _, s := range srcs {
+		if s.ID == pushSrcID && s.LastError != "" {
+			t.Fatalf("pulling push source must not clobber last_error, got %q", s.LastError)
+		}
+	}
+
+	// 5. web_list skips mailto:/tel: links and isolates a single 404 article without starving healthy items.
+	goodArticle := h.HandleExternalHTML("/mixed/good", `<html><body><article><p>健康资料正文内容。</p></article></body></html>`)
+	mixedList := h.HandleExternalHTML("/mixed/list", fmt.Sprintf(`<html><body><ul class="l">
+	  <li><a href="mailto:test@example.com">联系邮箱</a></li>
+	  <li><a href="tel:123456">联系电话</a></li>
+	  <li><a href="/mixed/missing-404">损坏链接</a></li>
+	  <li><a href="%s">健康资料标题</a></li>
+	</ul></body></html>`, goodArticle))
+	mixedSrcID := mustCreateSource(t, h, owner, map[string]any{
+		"name":         "容错网页列表",
+		"kind":         "web_list",
+		"url":          mixedList,
+		"tier":         3,
+		"interest_ids": []int64{aiID},
+		"config":       map[string]any{"list_selector": ".l li a"},
+	})
+	mResp, mBody := h.DoJSON(owner, http.MethodPost, fmt.Sprintf("/admin/api/sources/%d/collect", mixedSrcID), nil)
+	if mResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for partial-success web_list, got %d: %s", mResp.StatusCode, string(mBody))
+	}
+	var mRes domain.CollectResult
+	_ = json.Unmarshal(mBody, &mRes)
+	if mRes.Inserted != 1 {
+		t.Fatalf("expected healthy item to be inserted despite 404 sibling, got %+v", mRes)
+	}
+
+	// 6. JSON item_url_template stops fetching detail endpoints once daily_limit is reached.
+	var detailFetches atomic.Int32
+	hnIDs := h.HandleExternalJSON("/hn-cap/ids.json", `[1, 2, 3, 4, 5]`)
+	h.HandleExternalPrefix("/hn-cap/item/", func(w http.ResponseWriter, r *http.Request) {
+		n := detailFetches.Add(1)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		fmt.Fprintf(w, `{"title":"限额详情 %d","url":"https://example.com/hn-cap-%d","text":"正文 %d"}`, n, n, n)
+	})
+	hnCapSrcID := mustCreateSource(t, h, owner, map[string]any{
+		"name":         "限额 JSON 详情源",
+		"kind":         "json",
+		"url":          hnIDs,
+		"tier":         3,
+		"daily_limit":  2,
+		"interest_ids": []int64{aiID},
+		"config": map[string]any{
+			"item_url_template": h.ExternalMock.URL + "/hn-cap/item/{id}.json",
+			"title_field":       "title",
+			"url_field":         "url",
+			"body_field":        "text",
+		},
+	})
+	capResp, capBody := h.DoJSON(owner, http.MethodPost, fmt.Sprintf("/admin/api/sources/%d/collect", hnCapSrcID), nil)
+	if capResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 collecting capped JSON source, got %d: %s", capResp.StatusCode, string(capBody))
+	}
+	if got := detailFetches.Load(); got != 2 {
+		t.Fatalf("expected JSON detail fetches to stop at daily_limit=2, got %d fetches", got)
+	}
+}

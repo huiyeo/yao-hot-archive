@@ -131,7 +131,6 @@ type SourceConfig struct {
 	BodyField       string `json:"body_field,omitempty"`
 	PublishedField  string `json:"published_field,omitempty"`
 	ItemURLTemplate string `json:"item_url_template,omitempty"`
-	MaxItems        int    `json:"max_items,omitempty"`
 }
 
 // Interest represents a 关注领域.

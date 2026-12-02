@@ -82,6 +82,7 @@ ALTER TABLE sources ADD COLUMN last_collected_at TEXT NOT NULL DEFAULT '';
 ALTER TABLE sources ADD COLUMN last_inserted_count INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sources ADD COLUMN last_error TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_sources_kind_enabled ON sources(kind, enabled);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sources_push_token_unique ON sources(push_token) WHERE push_token != '';
 `,
 	},
 }

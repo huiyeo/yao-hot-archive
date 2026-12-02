@@ -20,6 +20,22 @@ fetch_interval_minutes, daily_limit, config_json, push_token,
 last_collected_at, last_inserted_count, last_error,
 created_at, updated_at`
 
+func prepareSourceWrite(in domain.Source) (interval, dailyLimit int, cfgJSON string, err error) {
+	cfgJSON, err = marshalSourceConfig(in.Config)
+	if err != nil {
+		return 0, 0, "", err
+	}
+	interval = in.FetchIntervalMinutes
+	if interval <= 0 {
+		interval = domain.DefaultSourceFetchIntervalMinutes
+	}
+	dailyLimit = in.DailyLimit
+	if dailyLimit <= 0 {
+		dailyLimit = domain.DefaultSourceDailyLimit
+	}
+	return interval, dailyLimit, cfgJSON, nil
+}
+
 // CreateSource persists a new 信源 and mounts it to the requested 关注领域 IDs.
 func (s *Store) CreateSource(ctx context.Context, in domain.Source, now time.Time) (domain.Source, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -28,17 +44,9 @@ func (s *Store) CreateSource(ctx context.Context, in domain.Source, now time.Tim
 	}
 	defer tx.Rollback()
 
-	cfgJSON, err := marshalSourceConfig(in.Config)
+	interval, dailyLimit, cfgJSON, err := prepareSourceWrite(in)
 	if err != nil {
 		return domain.Source{}, err
-	}
-	interval := in.FetchIntervalMinutes
-	if interval <= 0 {
-		interval = domain.DefaultSourceFetchIntervalMinutes
-	}
-	dailyLimit := in.DailyLimit
-	if dailyLimit <= 0 {
-		dailyLimit = domain.DefaultSourceDailyLimit
 	}
 
 	ts := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
@@ -53,6 +61,9 @@ INSERT INTO sources (
 		ts, ts,
 	)
 	if err != nil {
+		if isUniqueConstraint(err) {
+			return domain.Source{}, ErrConflict
+		}
 		return domain.Source{}, fmt.Errorf("insert source: %w", err)
 	}
 	id, err := res.LastInsertId()
@@ -175,17 +186,9 @@ func (s *Store) UpdateSource(ctx context.Context, in domain.Source, now time.Tim
 	}
 	defer tx.Rollback()
 
-	cfgJSON, err := marshalSourceConfig(in.Config)
+	interval, dailyLimit, cfgJSON, err := prepareSourceWrite(in)
 	if err != nil {
 		return domain.Source{}, err
-	}
-	interval := in.FetchIntervalMinutes
-	if interval <= 0 {
-		interval = domain.DefaultSourceFetchIntervalMinutes
-	}
-	dailyLimit := in.DailyLimit
-	if dailyLimit <= 0 {
-		dailyLimit = domain.DefaultSourceDailyLimit
 	}
 
 	ts := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
@@ -200,6 +203,9 @@ WHERE id = ?`,
 		ts, in.ID,
 	)
 	if err != nil {
+		if isUniqueConstraint(err) {
+			return domain.Source{}, ErrConflict
+		}
 		return domain.Source{}, fmt.Errorf("update source %d: %w", in.ID, err)
 	}
 	affected, err := res.RowsAffected()

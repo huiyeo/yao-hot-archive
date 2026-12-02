@@ -15,7 +15,7 @@ import (
 )
 
 func (c *Collector) previewRSS(ctx context.Context, sourceURL string, cfg domain.SourceConfig) ([]domain.PreviewMaterial, error) {
-	raw, _, err := c.fetchURL(ctx, sourceURL, false, false)
+	raw, _, err := c.fetch(ctx, sourceURL, fetchOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -34,69 +34,42 @@ func (c *Collector) previewRSS(ctx context.Context, sourceURL string, cfg domain
 	return items, nil
 }
 
-func (c *Collector) collectRSS(ctx context.Context, src domain.Source, collectedAt time.Time, remaining int) (domain.CollectResult, error) {
-	raw, _, err := c.fetchURL(ctx, src.URL, false, false)
+func (c *Collector) collectRSS(ctx context.Context, src domain.Source, collectedAt time.Time, remaining int) (domain.CollectResult, string, error) {
+	raw, _, err := c.fetch(ctx, src.URL, fetchOptions{})
 	if err != nil {
-		return domain.CollectResult{}, err
+		return domain.CollectResult{}, "", err
 	}
 	items, err := parseFeed(raw, collectedAt)
 	if err != nil {
-		return domain.CollectResult{}, err
+		return domain.CollectResult{}, "", err
 	}
 	if !src.Config.FetchFullText {
-		return c.persistMaterials(ctx, src, items, collectedAt, remaining)
+		res, err := c.persistMaterials(ctx, src, items, collectedAt, remaining)
+		return res, "", err
 	}
 
-	result := domain.CollectResult{
-		SourceID: src.ID,
-		Fetched:  len(items),
-	}
-	for _, it := range items {
-		if it.CanonicalURL != "" {
-			exists, err := c.store.MaterialCanonicalURLExists(ctx, it.CanonicalURL)
-			if err != nil {
-				return result, err
-			}
-			if exists {
-				result.Duplicate++
-				continue
-			}
-		}
-		if src.DailyLimit > 0 && result.Inserted >= remaining {
-			result.SkippedByLimit++
-			continue
-		}
-		if err := c.enrichItemFullText(ctx, &it, src.Config.ContentSelector); err != nil {
-			return result, err
-		}
-		mat := domain.Material{
-			SourceID:           src.ID,
-			Title:              it.Title,
-			URL:                it.URL,
-			CanonicalURL:       it.CanonicalURL,
-			ContentFingerprint: ContentFingerprint(it.Title, it.Body),
-			Body:               it.Body,
-			PublishedAt:        it.PublishedAt,
-			CollectedAt:        collectedAt,
-		}
-		inserted, err := c.store.InsertMaterialIfNew(ctx, mat)
-		if err != nil {
-			return result, err
-		}
-		if inserted {
-			result.Inserted++
-		} else {
-			result.Duplicate++
+	candidates := make([]materialCandidate, len(items))
+	for i := range items {
+		it := items[i]
+		candidates[i] = materialCandidate{
+			CanonicalURL: it.CanonicalURL,
+			Resolve: func(ctx context.Context) (domain.PreviewMaterial, bool, error) {
+				enriched := it
+				if err := c.enrichItemFullText(ctx, &enriched, src.Config.ContentSelector); err != nil {
+					return domain.PreviewMaterial{}, false, err
+				}
+				return enriched, true, nil
+			},
 		}
 	}
-	return result, nil
+	return c.collectCandidates(ctx, src, candidates, collectedAt, remaining)
 }
 
 func (c *Collector) enrichItemFullText(ctx context.Context, item *domain.PreviewMaterial, contentSelector string) error {
 	if strings.TrimSpace(item.URL) == "" {
 		return nil
 	}
-	data, ct, err := c.fetchURL(ctx, item.URL, false, false)
+	data, ct, err := c.fetch(ctx, item.URL, fetchOptions{})
 	if err != nil {
 		return err
 	}

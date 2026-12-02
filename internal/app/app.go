@@ -87,14 +87,6 @@ func (a *App) StartScheduler(ctx context.Context, pollInterval time.Duration) {
 	}
 }
 
-// RunDueCollections executes a single synchronous scheduler sweep for due 信源.
-func (a *App) RunDueCollections(ctx context.Context) error {
-	if a.scheduler == nil {
-		return nil
-	}
-	return a.scheduler.RunDue(ctx)
-}
-
 // JournalMode returns the active SQLite journal mode (for startup verification).
 func (a *App) JournalMode() (string, error) {
 	return a.store.JournalMode(context.Background())
