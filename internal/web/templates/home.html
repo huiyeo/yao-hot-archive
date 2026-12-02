@@ -27,6 +27,40 @@
         {{end}}
       </div>
     </div>
+
+    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:14px;">全站热点事件榜</strong>
+          <span class="muted">按最近 48 小时独立信源与 24 小时半衰期计算热度</span>
+        </div>
+        <span class="badge mono">活跃事件 {{len .HotEvents}}</span>
+      </div>
+      {{if .HotEvents}}
+        <div class="hot-events-list">
+          {{range $idx, $ev := .HotEvents}}
+            <div class="hot-event-row">
+              <span class="hot-rank mono">{{add1 $idx}}</span>
+              <div style="min-width:0;flex:1;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <a href="/events/{{$ev.ID}}" style="font-weight:600;font-size:13px;color:var(--ink);">{{$ev.Title}}</a>
+                  {{if eq $ev.Trend "new"}}
+                    <span class="badge badge-new">新</span>
+                  {{else if eq $ev.Trend "rising"}}
+                    <span class="badge badge-rising">上升</span>
+                  {{end}}
+                </div>
+                <div class="muted mono" style="margin-top:4px;">
+                  热度 {{printf "%.2f" $ev.Heat}} · {{$ev.UniqueSourceCount}} 家信源 · {{$ev.VisibleReportCount}} 篇报道
+                </div>
+              </div>
+            </div>
+          {{end}}
+        </div>
+      {{else}}
+        <p class="muted" style="margin:8px 0 0;">最近 48 小时暂无活跃热点事件。</p>
+      {{end}}
+    </div>
   </section>
 
   {{if .Columns}}
@@ -51,7 +85,15 @@
               {{range .Cards}}
                 <article class="selection-card">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                    <span class="badge badge-score mono">均分 {{printf "%.1f" .AverageScore}}</span>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <span class="badge badge-score mono">均分 {{printf "%.1f" .AverageScore}}</span>
+                      {{if .IsFollowUp}}
+                        <span class="badge badge-rising">进展跟进</span>
+                      {{end}}
+                      {{if gt .EventID 0}}
+                        <a class="badge" href="/events/{{.EventID}}">事件时间线</a>
+                      {{end}}
+                    </div>
                     <span class="muted mono">{{.SourceName}} · {{.PublishedAt.Format "01-02 15:04"}}</span>
                   </div>
                   <h3 class="selection-title">
@@ -69,6 +111,26 @@
                       <div class="muted" style="margin-top:4px;">原标题：{{.OriginalTitle}} · {{.SourceTier.Label}}</div>
                     </div>
                   </details>
+                  {{if and (gt .EventID 0) .EventReports}}
+                    <details class="reason-accordion">
+                      <summary>展开事件进展（{{len .EventReports}} 篇关联报道）</summary>
+                      <div class="reason-body">
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                          <strong>所属事件：{{.EventTitle}}</strong>
+                          <a href="/events/{{.EventID}}">查看完整时间线 →</a>
+                        </div>
+                        <ul class="event-mini-list">
+                          {{range .EventReports}}
+                            <li>
+                              <span class="badge">{{.Relation.Label}}</span>
+                              <span>{{.Title}}</span>
+                              <span class="muted mono">（{{.SourceName}} · {{.OccurredAt.Format "01-02 15:04"}}）</span>
+                            </li>
+                          {{end}}
+                        </ul>
+                      </div>
+                    </details>
+                  {{end}}
                 </article>
               {{end}}
             </div>

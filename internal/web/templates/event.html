@@ -1,0 +1,119 @@
+{{define "content"}}
+<div class="board-stage">
+  <section class="card focus-banner">
+    <div style="display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:12px;">
+      <div style="min-width:0;flex:1;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+          <a class="pill" href="/">← 返回看板</a>
+          <span class="badge badge-score mono">热度 {{printf "%.2f" .Detail.Event.Heat}}</span>
+          <span class="badge mono">{{.Detail.Event.UniqueSourceCount}} 家独立信源（48h）</span>
+          {{if eq .Detail.Event.Trend "new"}}
+            <span class="badge badge-new">新</span>
+          {{else if eq .Detail.Event.Trend "rising"}}
+            <span class="badge badge-rising">上升</span>
+          {{end}}
+        </div>
+        <h1 style="margin:0;font-size:22px;line-height:1.35;">{{.Detail.Event.Title}}</h1>
+        {{if .Detail.Event.Summary}}
+          <p class="muted" style="margin:8px 0 0;font-size:13px;color:var(--secondary);">{{.Detail.Event.Summary}}</p>
+        {{end}}
+        <div class="muted mono" style="margin-top:8px;">
+          首次出现：{{.Detail.Event.FirstSeenAt.Format "2006-01-02 15:04"}} ·
+          最近更新：{{.Detail.Event.LastActivityAt.Format "2006-01-02 15:04"}} ·
+          较 6 小时前：{{if gt .Detail.Event.HeatDelta6h 0.0}}+{{end}}{{printf "%.2f" .Detail.Event.HeatDelta6h}}
+        </div>
+      </div>
+      <div class="interest-pills">
+        {{range .Interests}}
+          <a class="pill" href="/interests/{{.Slug}}">{{.Name}}</a>
+        {{end}}
+      </div>
+    </div>
+  </section>
+
+  {{if .Detail.Selections}}
+    <section class="card">
+      <div class="column-head" style="margin-bottom:12px;">
+        <h2 style="margin:0;font-size:17px;">关联精选（{{len .Detail.Selections}} 条）</h2>
+        <span class="muted">按可见关注领域展示</span>
+      </div>
+      <div class="grid-2">
+        {{range .Detail.Selections}}
+          <article class="selection-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <a class="badge badge-accent" href="/interests/{{.InterestSlug}}">{{.InterestName}}</a>
+                {{if $.IsOwner}}
+                  <span class="badge {{if eq .InterestVis "public"}}badge-public{{else}}badge-private{{end}}">{{.InterestVis.Label}}</span>
+                {{end}}
+                <span class="badge badge-score mono">均分 {{printf "%.1f" .AverageScore}}</span>
+                {{if .IsFollowUp}}
+                  <span class="badge badge-rising">进展跟进</span>
+                {{end}}
+              </div>
+              <span class="muted mono">{{.PublishedAt.Format "01-02 15:04"}}</span>
+            </div>
+            <h3 class="selection-title">
+              {{if .URL}}
+                <a href="{{.URL}}" target="_blank" rel="noopener noreferrer" style="color:var(--ink);">{{.ZhTitle}}</a>
+              {{else}}
+                {{.ZhTitle}}
+              {{end}}
+            </h3>
+            <p class="selection-summary">{{.ZhSummary}}</p>
+            <div class="reason-box"><strong>入选理由：</strong>{{.SelectionReason}}</div>
+          </article>
+        {{end}}
+      </div>
+    </section>
+  {{end}}
+
+  <section class="card">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding-bottom:12px;border-bottom:1px solid var(--border);margin-bottom:14px;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <h2 style="margin:0;font-size:17px;">关联报道与进展时间线</h2>
+        <span class="badge mono">共 {{len .Detail.Timeline}} 篇资料</span>
+      </div>
+      <div class="interest-pills">
+        <a class="pill {{if eq .Order "desc"}}pill-active{{end}}" href="/events/{{.Detail.Event.ID}}?order=desc">最新在前</a>
+        <a class="pill {{if eq .Order "asc"}}pill-active{{end}}" href="/events/{{.Detail.Event.ID}}?order=asc">最早在前</a>
+      </div>
+    </div>
+
+    {{if .Detail.Timeline}}
+      <div class="timeline-list">
+        {{range .Detail.Timeline}}
+          <article class="timeline-item">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                <span class="badge {{if eq .Relation "SAME_STORY"}}badge-rising{{else if eq .Relation "INITIAL"}}badge-accent{{else}}{{end}}">{{.Relation.Label}}</span>
+                <span class="badge">{{.SourceName}}</span>
+                <span class="badge">{{.SourceTier.Label}}</span>
+                {{range .Interests}}
+                  <a class="badge {{if eq .Visibility "public"}}badge-public{{else}}badge-private{{end}}" href="/interests/{{.Slug}}">{{.Name}}</a>
+                {{end}}
+              </div>
+              <span class="muted mono">{{.OccurredAt.Format "2006-01-02 15:04"}}</span>
+            </div>
+            <h3 class="selection-title">
+              {{if .URL}}
+                <a href="{{.URL}}" target="_blank" rel="noopener noreferrer" style="color:var(--ink);">{{.Title}}</a>
+              {{else}}
+                {{.Title}}
+              {{end}}
+            </h3>
+            {{if .Excerpt}}
+              <p class="selection-summary" style="margin-top:4px;">{{.Excerpt}}</p>
+            {{end}}
+            {{if .Reason}}
+              <div class="muted" style="margin-top:6px;">归组说明：{{.Reason}}</div>
+            {{end}}
+          </article>
+        {{end}}
+      </div>
+    {{else}}
+      <div class="empty-col muted">当前可见范围内暂无关联报道。</div>
+    {{end}}
+  </section>
+</div>
+{{end}}

@@ -172,6 +172,143 @@ CREATE INDEX IF NOT EXISTS idx_material_selections_material
 	ON material_selections(material_id);
 `,
 	},
+	{
+		version: 4,
+		name:    "embeddings_global_events_and_heat_snapshots",
+		sql: `
+CREATE TABLE model_configs_v4 (
+	step                TEXT PRIMARY KEY CHECK (step IN ('prescreen', 'score', 'write', 'embedding', 'event_group', 'event_review')),
+	base_url            TEXT NOT NULL DEFAULT '',
+	model               TEXT NOT NULL DEFAULT '',
+	api_key             TEXT NOT NULL DEFAULT '',
+	input_price_per_1m  REAL NOT NULL DEFAULT 0,
+	output_price_per_1m REAL NOT NULL DEFAULT 0,
+	enabled             INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+	updated_at          TEXT NOT NULL DEFAULT ''
+);
+INSERT INTO model_configs_v4 (step, base_url, model, api_key, input_price_per_1m, output_price_per_1m, enabled, updated_at)
+SELECT step, base_url, model, api_key, input_price_per_1m, output_price_per_1m, enabled, updated_at
+FROM model_configs;
+DROP TABLE model_configs;
+ALTER TABLE model_configs_v4 RENAME TO model_configs;
+
+INSERT OR IGNORE INTO model_configs (step, base_url, model, api_key, input_price_per_1m, output_price_per_1m, enabled, updated_at)
+VALUES
+	('embedding', 'https://api.siliconflow.cn/v1', 'BAAI/bge-m3', '', 0, 0, 0, ''),
+	('event_group', '', '', '', 0, 0, 1, ''),
+	('event_review', '', '', '', 0, 0, 1, '');
+
+CREATE TABLE model_usage_logs_v4 (
+	id            INTEGER PRIMARY KEY AUTOINCREMENT,
+	material_id   INTEGER REFERENCES materials(id) ON DELETE CASCADE,
+	interest_id   INTEGER REFERENCES interests(id) ON DELETE SET NULL,
+	step          TEXT    NOT NULL CHECK (step IN ('prescreen', 'score', 'write', 'embedding', 'event_group', 'event_review')),
+	attempt       INTEGER NOT NULL DEFAULT 1,
+	model         TEXT    NOT NULL DEFAULT '',
+	input_tokens  INTEGER NOT NULL DEFAULT 0,
+	output_tokens INTEGER NOT NULL DEFAULT 0,
+	cost_usd      REAL    NOT NULL DEFAULT 0,
+	month         TEXT    NOT NULL,
+	created_at    TEXT    NOT NULL
+);
+INSERT INTO model_usage_logs_v4 (id, material_id, interest_id, step, attempt, model, input_tokens, output_tokens, cost_usd, month, created_at)
+SELECT id, material_id, interest_id, step, attempt, model, input_tokens, output_tokens, cost_usd, month, created_at
+FROM model_usage_logs;
+DROP TABLE model_usage_logs;
+ALTER TABLE model_usage_logs_v4 RENAME TO model_usage_logs;
+CREATE INDEX IF NOT EXISTS idx_model_usage_month_step ON model_usage_logs(month, step);
+CREATE INDEX IF NOT EXISTS idx_model_usage_material ON model_usage_logs(material_id, id ASC);
+
+CREATE TABLE material_selections_v4 (
+	id                INTEGER PRIMARY KEY AUTOINCREMENT,
+	material_id       INTEGER NOT NULL REFERENCES materials(id) ON DELETE CASCADE,
+	interest_id       INTEGER NOT NULL REFERENCES interests(id) ON DELETE CASCADE,
+	score1            INTEGER,
+	score1_reason     TEXT    NOT NULL DEFAULT '',
+	score2            INTEGER,
+	score2_reason     TEXT    NOT NULL DEFAULT '',
+	average_score     REAL    NOT NULL DEFAULT 0,
+	threshold_applied INTEGER NOT NULL DEFAULT 0,
+	selected          INTEGER NOT NULL DEFAULT 0 CHECK (selected IN (0, 1)),
+	zh_title          TEXT    NOT NULL DEFAULT '',
+	zh_summary        TEXT    NOT NULL DEFAULT '',
+	selection_reason  TEXT    NOT NULL DEFAULT '',
+	last_error        TEXT    NOT NULL DEFAULT '',
+	status            TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'scored', 'rejected', 'selected', 'deduped', 'failed')),
+	created_at        TEXT    NOT NULL,
+	updated_at        TEXT    NOT NULL,
+	UNIQUE (material_id, interest_id)
+);
+INSERT INTO material_selections_v4 (
+	id, material_id, interest_id, score1, score1_reason, score2, score2_reason,
+	average_score, threshold_applied, selected, zh_title, zh_summary, selection_reason,
+	last_error, status, created_at, updated_at
+)
+SELECT
+	id, material_id, interest_id, score1, score1_reason, score2, score2_reason,
+	average_score, threshold_applied, selected, zh_title, zh_summary, selection_reason,
+	last_error, status, created_at, updated_at
+FROM material_selections;
+DROP TABLE material_selections;
+ALTER TABLE material_selections_v4 RENAME TO material_selections;
+CREATE INDEX IF NOT EXISTS idx_material_selections_interest_selected
+	ON material_selections(interest_id, selected, updated_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_material_selections_material
+	ON material_selections(material_id);
+
+CREATE TABLE IF NOT EXISTS material_embeddings (
+	material_id INTEGER PRIMARY KEY REFERENCES materials(id) ON DELETE CASCADE,
+	model       TEXT    NOT NULL DEFAULT '',
+	dims        INTEGER NOT NULL DEFAULT 0,
+	vector      BLOB    NOT NULL,
+	updated_at  TEXT    NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS events (
+	id               INTEGER PRIMARY KEY AUTOINCREMENT,
+	title            TEXT    NOT NULL,
+	summary          TEXT    NOT NULL DEFAULT '',
+	seed_material_id INTEGER REFERENCES materials(id) ON DELETE SET NULL,
+	embedding_model  TEXT    NOT NULL DEFAULT '',
+	embedding_dims   INTEGER NOT NULL DEFAULT 0,
+	embedding_vector BLOB,
+	embedding_count  INTEGER NOT NULL DEFAULT 0,
+	heat             REAL    NOT NULL DEFAULT 0,
+	unique_sources   INTEGER NOT NULL DEFAULT 0,
+	first_seen_at    TEXT    NOT NULL,
+	last_activity_at TEXT    NOT NULL,
+	created_at       TEXT    NOT NULL,
+	updated_at       TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_last_activity ON events(last_activity_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_events_heat ON events(heat DESC, last_activity_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS event_materials (
+	material_id  INTEGER PRIMARY KEY REFERENCES materials(id) ON DELETE CASCADE,
+	event_id     INTEGER REFERENCES events(id) ON DELETE CASCADE,
+	relation     TEXT    NOT NULL CHECK (relation IN ('INITIAL', 'SAME_OCCURRENCE', 'SAME_STORY', 'ROUNDUP')),
+	recall_mode  TEXT    NOT NULL DEFAULT 'none' CHECK (recall_mode IN ('vector', 'lexical', 'none')),
+	reviewed     INTEGER NOT NULL DEFAULT 0 CHECK (reviewed IN (0, 1)),
+	reason       TEXT    NOT NULL DEFAULT '',
+	occurred_at  TEXT    NOT NULL,
+	created_at   TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_event_materials_event_time
+	ON event_materials(event_id, occurred_at DESC, material_id DESC);
+
+CREATE TABLE IF NOT EXISTS event_heat_snapshots (
+	id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+	event_id            INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+	heat                REAL    NOT NULL,
+	unique_source_count INTEGER NOT NULL DEFAULT 0,
+	recorded_at         TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_event_heat_snapshots_event_time
+	ON event_heat_snapshots(event_id, recorded_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_event_heat_snapshots_time
+	ON event_heat_snapshots(recorded_at DESC);
+`,
+	},
 }
 
 func runMigrations(ctx context.Context, db *sql.DB, now time.Time) error {

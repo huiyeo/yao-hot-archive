@@ -16,10 +16,12 @@ import (
 
 const maxJSONBodyBytes int64 = 1 << 20 // 1 MiB cap for admin JSON payloads (ADR-0003)
 
-// PipelineRunner exposes the per-item selection queue trigger and synchronous drain boundary.
+// PipelineRunner exposes the selection queue, embedding recomputation, and heat refresh boundaries.
 type PipelineRunner interface {
 	Trigger()
 	ProcessPending(ctx context.Context) (domain.PipelineRunSummary, error)
+	RecomputeRecentEmbeddings(ctx context.Context) (domain.EmbeddingRecomputeSummary, error)
+	RefreshHeatSnapshots(ctx context.Context) (domain.HeatRefreshSummary, error)
 }
 
 // Server wires HTTP routes for public reading pages and owner admin management.
@@ -60,6 +62,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /{$}", s.handleHomePage)
 	s.mux.HandleFunc("GET /interests/{slug}", s.handleInterestPage)
+	s.mux.HandleFunc("GET /events/{id}", s.handleEventDetailPage)
+	s.mux.HandleFunc("GET /api/events/hot", s.handleHotEventsAPI)
+	s.mux.HandleFunc("GET /api/events/{id}", s.handleEventDetailAPI)
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.HandleFunc("GET /materials", s.handleMaterialsPage)
 
@@ -87,6 +92,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /admin/api/budget", s.requireOwnerAPI(s.handleGetBudgetAPI))
 	s.mux.HandleFunc("PUT /admin/api/budget", s.requireOwnerAPI(s.handleUpdateBudgetAPI))
 	s.mux.HandleFunc("POST /admin/api/pipeline/run", s.requireOwnerAPI(s.handleRunPipelineAPI))
+	s.mux.HandleFunc("POST /admin/api/embeddings/recompute", s.requireOwnerAPI(s.handleRecomputeEmbeddingsAPI))
+	s.mux.HandleFunc("POST /admin/api/events/heat/refresh", s.requireOwnerAPI(s.handleRefreshHeatAPI))
 	s.mux.HandleFunc("GET /admin/api/diagnostics", s.requireOwnerAPI(s.handleListDiagnosticsAPI))
 	s.mux.HandleFunc("GET /admin/api/diagnostics/{id}", s.requireOwnerAPI(s.handleGetDiagnosticAPI))
 

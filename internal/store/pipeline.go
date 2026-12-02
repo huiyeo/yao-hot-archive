@@ -290,3 +290,63 @@ WHERE material_id = ? AND interest_id = ?`,
 	}
 	return nil
 }
+
+// MarkSelectionDeduped transitions a pending (material_id, interest_id) selection to 'deduped'
+// when the same global 事件 already has a 精选 in this 关注领域 and the new 资料 is SAME_OCCURRENCE.
+func (s *Store) MarkSelectionDeduped(ctx context.Context, materialID, interestID int64, reason string, now time.Time) error {
+	ts := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
+	_, err := s.db.ExecContext(ctx, `
+UPDATE material_selections
+SET selected = 0, status = 'deduped', selection_reason = ?, last_error = '', updated_at = ?
+WHERE material_id = ? AND interest_id = ?`,
+		reason, ts, materialID, interestID,
+	)
+	if err != nil {
+		return fmt.Errorf("mark selection deduped (%d,%d): %w", materialID, interestID, err)
+	}
+	return nil
+}
+
+// ListUngroupedHeatDrivenMaterials returns a bounded batch of 资料 mounted ONLY to enabled heat_driven
+// 关注领域 (no enabled per_item 关注领域) that have not yet been grouped into global 事件.
+func (s *Store) ListUngroupedHeatDrivenMaterials(ctx context.Context, afterID int64, limit int) ([]domain.Material, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT DISTINCT `+materialSelectColumns+`
+FROM materials m
+JOIN sources src ON src.id = m.source_id
+JOIN source_interests si ON si.source_id = m.source_id
+JOIN interests i ON i.id = si.interest_id
+WHERE m.id > ?
+  AND i.enabled = 1
+  AND i.selection_mode = 'heat_driven'
+  AND NOT EXISTS (
+    SELECT 1 FROM event_materials em WHERE em.material_id = m.id
+  )
+  AND NOT EXISTS (
+    SELECT 1
+    FROM source_interests si2
+    JOIN interests i2 ON i2.id = si2.interest_id
+    WHERE si2.source_id = m.source_id
+      AND i2.enabled = 1
+      AND i2.selection_mode = 'per_item'
+  )
+ORDER BY m.id ASC
+LIMIT ?`, afterID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list ungrouped heat_driven materials: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.Material{}
+	for rows.Next() {
+		m, err := scanMaterial(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}

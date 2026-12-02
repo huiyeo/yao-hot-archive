@@ -37,6 +37,7 @@ type CollectorOptions struct {
 	MaxConcurrency      int
 	JinaReaderBaseURL   string
 	JinaAPIKey          string
+	OnMaterialInserted  func(context.Context, domain.Material)
 	OnMaterialsInserted func()
 }
 
@@ -48,14 +49,15 @@ type fetchOptions struct {
 // Collector fetches external 信源 via the injected HTTP client and Clock seams,
 // enforcing response body size caps, concurrency caps, daily quotas, and idempotent deduplication.
 type Collector struct {
-	httpClient   *http.Client
-	store        *store.Store
-	clk          clock.Clock
-	maxBodyBytes int64
-	jinaBaseURL  string
-	jinaAPIKey   string
-	onInserted   func()
-	sem          chan struct{}
+	httpClient         *http.Client
+	store              *store.Store
+	clk                clock.Clock
+	maxBodyBytes       int64
+	jinaBaseURL        string
+	jinaAPIKey         string
+	onMaterialInserted func(context.Context, domain.Material)
+	onInserted         func()
+	sem                chan struct{}
 
 	activeMu sync.Mutex
 	active   map[int64]bool
@@ -83,16 +85,17 @@ func NewCollector(httpClient *http.Client, st *store.Store, clk clock.Clock, opt
 		jinaBase = defaultJinaBaseURL
 	}
 	return &Collector{
-		httpClient:   httpClient,
-		store:        st,
-		clk:          clk,
-		maxBodyBytes: opts.MaxBodyBytes,
-		jinaBaseURL:  jinaBase,
-		jinaAPIKey:   strings.TrimSpace(opts.JinaAPIKey),
-		onInserted:   opts.OnMaterialsInserted,
-		sem:          make(chan struct{}, opts.MaxConcurrency),
-		active:       make(map[int64]bool),
-		pushLocks:    make(map[int64]*sync.Mutex),
+		httpClient:         httpClient,
+		store:              st,
+		clk:                clk,
+		maxBodyBytes:       opts.MaxBodyBytes,
+		jinaBaseURL:        jinaBase,
+		jinaAPIKey:         strings.TrimSpace(opts.JinaAPIKey),
+		onMaterialInserted: opts.OnMaterialInserted,
+		onInserted:         opts.OnMaterialsInserted,
+		sem:                make(chan struct{}, opts.MaxConcurrency),
+		active:             make(map[int64]bool),
+		pushLocks:          make(map[int64]*sync.Mutex),
 	}
 }
 
@@ -248,12 +251,16 @@ func (c *Collector) collectCandidates(
 			PublishedAt:        item.PublishedAt,
 			CollectedAt:        collectedAt,
 		}
-		inserted, insErr := c.store.InsertMaterialIfNew(ctx, mat)
+		matID, inserted, insErr := c.store.InsertMaterialIfNew(ctx, mat)
 		if insErr != nil {
 			return result, "", insErr
 		}
 		if inserted {
 			result.Inserted++
+			mat.ID = matID
+			if c.onMaterialInserted != nil {
+				c.onMaterialInserted(ctx, mat)
+			}
 		} else {
 			result.Duplicate++
 		}

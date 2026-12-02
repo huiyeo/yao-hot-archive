@@ -12,9 +12,12 @@ const DefaultMonthlyBudgetUSD = 20.0
 type ModelStep string
 
 const (
-	ModelStepPrescreen ModelStep = "prescreen" // 预筛
-	ModelStepScore     ModelStep = "score"     // 评分
-	ModelStepWrite     ModelStep = "write"     // 中文写作
+	ModelStepPrescreen   ModelStep = "prescreen"    // 预筛
+	ModelStepScore       ModelStep = "score"        // 评分
+	ModelStepWrite       ModelStep = "write"        // 中文写作
+	ModelStepEmbedding   ModelStep = "embedding"    // 免费向量
+	ModelStepEventGroup  ModelStep = "event_group"  // 事件归组
+	ModelStepEventReview ModelStep = "event_review" // 事件复核（可选）
 )
 
 // AllModelSteps lists all configurable steps in pipeline order.
@@ -22,11 +25,28 @@ var AllModelSteps = []ModelStep{
 	ModelStepPrescreen,
 	ModelStepScore,
 	ModelStepWrite,
+	ModelStepEmbedding,
+	ModelStepEventGroup,
+	ModelStepEventReview,
+}
+
+// PaidModelSteps lists steps billed against the monthly USD budget cap.
+var PaidModelSteps = []ModelStep{
+	ModelStepPrescreen,
+	ModelStepScore,
+	ModelStepWrite,
+	ModelStepEventGroup,
+	ModelStepEventReview,
 }
 
 // Valid reports whether s is a supported model processing step.
 func (s ModelStep) Valid() bool {
-	return s == ModelStepPrescreen || s == ModelStepScore || s == ModelStepWrite
+	switch s {
+	case ModelStepPrescreen, ModelStepScore, ModelStepWrite, ModelStepEmbedding, ModelStepEventGroup, ModelStepEventReview:
+		return true
+	default:
+		return false
+	}
 }
 
 // Label returns the domain glossary label in Chinese.
@@ -38,6 +58,12 @@ func (s ModelStep) Label() string {
 		return "盲评打分"
 	case ModelStepWrite:
 		return "中文写作"
+	case ModelStepEmbedding:
+		return "免费向量"
+	case ModelStepEventGroup:
+		return "事件归组"
+	case ModelStepEventReview:
+		return "事件复核"
 	default:
 		return string(s)
 	}
@@ -176,6 +202,7 @@ const (
 	SelectionStatusScored   SelectionStatus = "scored"
 	SelectionStatusRejected SelectionStatus = "rejected"
 	SelectionStatusSelected SelectionStatus = "selected"
+	SelectionStatusDeduped  SelectionStatus = "deduped"
 	SelectionStatusFailed   SelectionStatus = "failed"
 )
 
@@ -188,6 +215,8 @@ func (s SelectionStatus) Label() string {
 		return "未达门槛"
 	case SelectionStatusScored:
 		return "待中文写作"
+	case SelectionStatusDeduped:
+		return "同事件已归并"
 	case SelectionStatusFailed:
 		return "处理失败"
 	default:
@@ -220,39 +249,50 @@ type MaterialSelection struct {
 
 // SelectedCard is the presentation model for one 精选 card on the homepage and 关注领域 page.
 type SelectedCard struct {
-	SelectionID     int64      `json:"selection_id"`
-	MaterialID      int64      `json:"material_id"`
-	InterestID      int64      `json:"interest_id"`
-	InterestName    string     `json:"interest_name"`
-	InterestSlug    string     `json:"interest_slug"`
-	InterestVis     Visibility `json:"interest_visibility"`
-	ZhTitle         string     `json:"zh_title"`
-	OriginalTitle   string     `json:"original_title"`
-	ZhSummary       string     `json:"zh_summary"`
-	SelectionReason string     `json:"selection_reason"`
-	AverageScore    float64    `json:"average_score"`
-	SourceName      string     `json:"source_name"`
-	SourceTier      SourceTier `json:"source_tier"`
-	URL             string     `json:"url"`
-	PublishedAt     time.Time  `json:"published_at"`
-	SelectedAt      time.Time  `json:"selected_at"`
+	SelectionID     int64                  `json:"selection_id"`
+	MaterialID      int64                  `json:"material_id"`
+	InterestID      int64                  `json:"interest_id"`
+	InterestName    string                 `json:"interest_name"`
+	InterestSlug    string                 `json:"interest_slug"`
+	InterestVis     Visibility             `json:"interest_visibility"`
+	ZhTitle         string                 `json:"zh_title"`
+	OriginalTitle   string                 `json:"original_title"`
+	ZhSummary       string                 `json:"zh_summary"`
+	SelectionReason string                 `json:"selection_reason"`
+	AverageScore    float64                `json:"average_score"`
+	SourceName      string                 `json:"source_name"`
+	SourceTier      SourceTier             `json:"source_tier"`
+	URL             string                 `json:"url"`
+	PublishedAt     time.Time              `json:"published_at"`
+	SelectedAt      time.Time              `json:"selected_at"`
+	EventID         int64                  `json:"event_id,omitempty"`
+	EventTitle      string                 `json:"event_title,omitempty"`
+	EventRelation   EventRelation          `json:"event_relation,omitempty"`
+	IsFollowUp      bool                   `json:"is_followup,omitempty"`
+	EventReports    []EventTimelinePreview `json:"event_reports,omitempty"`
 }
 
-// MaterialDiagnostic aggregates a single 资料 with its 预筛 verdicts, dual raw scores, and model cost ledger.
+// MaterialDiagnostic aggregates a single 资料 with its 预筛 verdicts, dual raw scores,
+// embedding/event grouping info, and model cost ledger.
 type MaterialDiagnostic struct {
-	Material       Material            `json:"material"`
-	Prescreens     []PrescreenRecord   `json:"prescreens"`
-	Selections     []MaterialSelection `json:"selections"`
-	UsageLogs      []ModelUsageLog     `json:"usage_logs"`
-	TotalCostUSD   float64             `json:"total_cost_usd"`
-	TotalInputTok  int64               `json:"total_input_tokens"`
-	TotalOutputTok int64               `json:"total_output_tokens"`
+	Material       Material               `json:"material"`
+	Embedding      *MaterialEmbeddingInfo `json:"embedding,omitempty"`
+	EventGrouping  *MaterialEventGrouping `json:"event_grouping,omitempty"`
+	Prescreens     []PrescreenRecord      `json:"prescreens"`
+	Selections     []MaterialSelection    `json:"selections"`
+	UsageLogs      []ModelUsageLog        `json:"usage_logs"`
+	TotalCostUSD   float64                `json:"total_cost_usd"`
+	TotalInputTok  int64                  `json:"total_input_tokens"`
+	TotalOutputTok int64                  `json:"total_output_tokens"`
 }
 
-// PipelineRunSummary summarizes a manual or scheduled run of the per-item selection pipeline.
+// PipelineRunSummary summarizes a manual or scheduled run of the selection & event pipeline.
 type PipelineRunSummary struct {
 	ProcessedMaterials int  `json:"processed_materials"`
 	Prescreened        int  `json:"prescreened"`
+	GroupedEvents      int  `json:"grouped_events"`
+	Roundups           int  `json:"roundups"`
+	Deduped            int  `json:"deduped"`
 	Scored             int  `json:"scored"`
 	Selected           int  `json:"selected"`
 	Rejected           int  `json:"rejected"`

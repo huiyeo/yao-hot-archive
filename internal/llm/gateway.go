@@ -76,6 +76,15 @@ type WriteOutput struct {
 	SelectionReason string
 }
 
+// EventGroupDecision represents a validated event grouping or review verdict.
+type EventGroupDecision struct {
+	Relation      domain.EventRelation
+	TargetEventID int64
+	EventTitle    string
+	EventSummary  string
+	Reason        string
+}
+
 // Gateway encapsulates OpenAI-compatible model invocations, token billing,
 // monthly budget circuit-breaker enforcement, and structured JSON validation.
 type Gateway struct {
@@ -211,6 +220,128 @@ func (g *Gateway) WriteChinese(ctx context.Context, in BlindMaterialInput) (Writ
 	return out, nil
 }
 
+type embeddingRequest struct {
+	Model string `json:"model"`
+	Input string `json:"input"`
+}
+
+type embeddingResponse struct {
+	Data []struct {
+		Embedding []float32 `json:"embedding"`
+	} `json:"data"`
+}
+
+// Embed calls the configured free OpenAI-compatible /embeddings endpoint (default SiliconFlow BAAI/bge-m3).
+// Embeddings are free and intentionally bypass the paid monthly budget circuit breaker.
+func (g *Gateway) Embed(ctx context.Context, text string) ([]float32, string, error) {
+	cfg, err := g.store.GetModelConfig(ctx, domain.ModelStepEmbedding)
+	if err != nil {
+		return nil, "", err
+	}
+	if !cfg.Ready() {
+		return nil, "", fmt.Errorf("%w: %s", ErrModelNotConfigured, domain.ModelStepEmbedding)
+	}
+
+	input := sanitizeUntrustedText(text, 2000)
+	if input == "" {
+		return nil, "", errors.New("empty embedding input")
+	}
+
+	endpoint := buildEmbeddingsEndpoint(cfg.BaseURL)
+	var reqBuf bytes.Buffer
+	enc := json.NewEncoder(&reqBuf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(embeddingRequest{Model: cfg.Model, Input: input}); err != nil {
+		return nil, "", fmt.Errorf("marshal embedding request: %w", err)
+	}
+	reqBody := bytes.TrimSpace(reqBuf.Bytes())
+
+	raw, err := g.doPostWithRetry(ctx, endpoint, cfg.APIKey, reqBody)
+	if err != nil {
+		return nil, "", err
+	}
+	var parsed embeddingResponse
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, "", fmt.Errorf("%w: decode embedding response: %v", ErrInvalidModelOutput, err)
+	}
+	if len(parsed.Data) == 0 || len(parsed.Data[0].Embedding) == 0 {
+		return nil, "", fmt.Errorf("%w: empty embedding vector", ErrInvalidModelOutput)
+	}
+	return parsed.Data[0].Embedding, cfg.Model, nil
+}
+
+// GroupEvent invokes the paid event_group model to classify a 资料 against 14-day candidate 事件.
+func (g *Gateway) GroupEvent(ctx context.Context, mat domain.Material, candidates []domain.EventCandidate) (EventGroupDecision, error) {
+	msgs := buildEventGroupMessages(mat, candidates)
+	raw, err := g.invokePaidChat(ctx, domain.ModelStepEventGroup, &mat.ID, nil, 1, 0.0, msgs)
+	if err != nil {
+		return EventGroupDecision{}, err
+	}
+	return parseEventGroupDecision(raw, candidates)
+}
+
+// ReviewEventGroup invokes the optional paid event_review model to independently verify an event_group proposal.
+func (g *Gateway) ReviewEventGroup(ctx context.Context, mat domain.Material, candidates []domain.EventCandidate, proposal EventGroupDecision) (EventGroupDecision, error) {
+	msgs := buildEventReviewMessages(mat, candidates, proposal)
+	raw, err := g.invokePaidChat(ctx, domain.ModelStepEventReview, &mat.ID, nil, 1, 0.0, msgs)
+	if err != nil {
+		return EventGroupDecision{}, err
+	}
+	dec, err := parseEventGroupDecision(raw, candidates)
+	if err != nil {
+		return EventGroupDecision{}, err
+	}
+	if dec.EventTitle == "" {
+		dec.EventTitle = proposal.EventTitle
+	}
+	if dec.EventSummary == "" {
+		dec.EventSummary = proposal.EventSummary
+	}
+	return dec, nil
+}
+
+func parseEventGroupDecision(raw string, candidates []domain.EventCandidate) (EventGroupDecision, error) {
+	var parsed struct {
+		Relation      string `json:"relation"`
+		TargetEventID int64  `json:"target_event_id"`
+		EventTitle    string `json:"event_title"`
+		EventSummary  string `json:"event_summary"`
+		Reason        string `json:"reason"`
+	}
+	if err := unmarshalModelJSON(raw, &parsed); err != nil {
+		return EventGroupDecision{}, fmt.Errorf("%w: event group json: %v", ErrInvalidModelOutput, err)
+	}
+	rel := domain.EventRelation(strings.ToUpper(strings.TrimSpace(parsed.Relation)))
+	if !rel.ValidModelVerdict() {
+		return EventGroupDecision{}, fmt.Errorf("%w: invalid event relation %q", ErrInvalidModelOutput, parsed.Relation)
+	}
+
+	allowed := make(map[int64]struct{}, len(candidates))
+	for _, c := range candidates {
+		allowed[c.ID] = struct{}{}
+	}
+
+	targetID := parsed.TargetEventID
+	switch rel {
+	case domain.EventRelationSameOccurrence, domain.EventRelationSameStory:
+		if _, ok := allowed[targetID]; !ok {
+			// Guard against prompt-injected or hallucinated event IDs outside the recalled 14-day candidate set.
+			rel = domain.EventRelationUnrelated
+			targetID = 0
+		}
+	default:
+		targetID = 0
+	}
+
+	return EventGroupDecision{
+		Relation:      rel,
+		TargetEventID: targetID,
+		EventTitle:    strings.TrimSpace(parsed.EventTitle),
+		EventSummary:  strings.TrimSpace(parsed.EventSummary),
+		Reason:        strings.TrimSpace(parsed.Reason),
+	}, nil
+}
+
 func (g *Gateway) invokePaidChat(
 	ctx context.Context,
 	step domain.ModelStep,
@@ -283,19 +414,31 @@ func (g *Gateway) invokePaidChat(
 }
 
 func (g *Gateway) doChatWithRetry(ctx context.Context, endpoint, apiKey string, reqBody []byte) (chatCompletionResponse, error) {
+	raw, err := g.doPostWithRetry(ctx, endpoint, apiKey, reqBody)
+	if err != nil {
+		return chatCompletionResponse{}, err
+	}
+	var parsed chatCompletionResponse
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return chatCompletionResponse{}, fmt.Errorf("%w: decode openai envelope: %v", ErrInvalidModelOutput, err)
+	}
+	return parsed, nil
+}
+
+func (g *Gateway) doPostWithRetry(ctx context.Context, endpoint, apiKey string, reqBody []byte) ([]byte, error) {
 	var lastErr error
 	for try := 0; try <= maxRetries; try++ {
 		if try > 0 {
 			select {
 			case <-ctx.Done():
-				return chatCompletionResponse{}, ctx.Err()
+				return nil, ctx.Err()
 			case <-time.After(retryBaseDelay * time.Duration(1<<(try-1))):
 			}
 		}
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
 		if err != nil {
-			return chatCompletionResponse{}, fmt.Errorf("build llm request: %w", err)
+			return nil, fmt.Errorf("build llm request: %w", err)
 		}
 		req.Header.Set("Content-Type", "application/json")
 		if apiKey != "" {
@@ -315,7 +458,7 @@ func (g *Gateway) doChatWithRetry(ctx context.Context, endpoint, apiKey string, 
 			continue
 		}
 		if int64(len(raw)) > maxLLMResponseBytes {
-			return chatCompletionResponse{}, errors.New("llm response exceeds max size limit")
+			return nil, errors.New("llm response exceeds max size limit")
 		}
 
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
@@ -323,16 +466,11 @@ func (g *Gateway) doChatWithRetry(ctx context.Context, endpoint, apiKey string, 
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return chatCompletionResponse{}, fmt.Errorf("llm status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+			return nil, fmt.Errorf("llm status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 		}
-
-		var parsed chatCompletionResponse
-		if err := json.Unmarshal(raw, &parsed); err != nil {
-			return chatCompletionResponse{}, fmt.Errorf("%w: decode openai envelope: %v", ErrInvalidModelOutput, err)
-		}
-		return parsed, nil
+		return raw, nil
 	}
-	return chatCompletionResponse{}, lastErr
+	return nil, lastErr
 }
 
 func buildCompletionsEndpoint(baseURL string) string {
@@ -341,6 +479,14 @@ func buildCompletionsEndpoint(baseURL string) string {
 		return trimmed
 	}
 	return trimmed + "/chat/completions"
+}
+
+func buildEmbeddingsEndpoint(baseURL string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if strings.HasSuffix(trimmed, "/embeddings") {
+		return trimmed
+	}
+	return trimmed + "/embeddings"
 }
 
 func unmarshalModelJSON(raw string, dst any) error {

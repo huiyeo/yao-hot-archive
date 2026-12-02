@@ -49,7 +49,27 @@
 
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;">
             <div style="padding:10px;border-radius:10px;background:var(--subtle);border:1px solid var(--border);">
-              <strong style="display:block;font-size:13px;margin-bottom:6px;">预筛结论</strong>
+              <strong style="display:block;font-size:13px;margin-bottom:6px;">预筛结论 · 向量与事件归组</strong>
+              {{if .Embedding}}
+                <div class="muted mono" style="margin-bottom:6px;">
+                  向量：{{.Embedding.Model}}（{{.Embedding.Dims}} 维）
+                </div>
+              {{else}}
+                <div class="muted" style="margin-bottom:6px;">向量：未生成（自动退化为词面重合度）</div>
+              {{end}}
+              {{if .EventGrouping}}
+                <div style="font-size:12px;margin-bottom:8px;">
+                  <span class="badge badge-accent">{{.EventGrouping.Relation.Label}}</span>
+                  <span class="badge mono">召回：{{.EventGrouping.RecallMode}}</span>
+                  {{if .EventGrouping.Reviewed}}<span class="badge badge-public">已复核</span>{{end}}
+                  {{if .EventGrouping.EventID}}
+                    <a href="/events/{{.EventGrouping.EventID}}" style="margin-left:4px;font-weight:600;">{{.EventGrouping.EventTitle}}</a>
+                  {{end}}
+                  {{if .EventGrouping.Reason}}
+                    <div class="muted" style="margin-top:2px;">{{.EventGrouping.Reason}}</div>
+                  {{end}}
+                </div>
+              {{end}}
               {{if .Prescreens}}
                 <div style="display:flex;flex-direction:column;gap:6px;font-size:12px;">
                   {{range .Prescreens}}

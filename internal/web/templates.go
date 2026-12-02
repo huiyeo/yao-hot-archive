@@ -25,8 +25,11 @@ func loadTemplates() (*templates, error) {
 			}
 			return false
 		},
+		"add1": func(i int) int {
+			return i + 1
+		},
 	}
-	pageFiles := []string{"home.html", "interest.html", "login.html", "admin.html", "materials.html", "diagnostics.html"}
+	pageFiles := []string{"home.html", "interest.html", "event.html", "login.html", "admin.html", "materials.html", "diagnostics.html"}
 	pages := make(map[string]*template.Template, len(pageFiles))
 	for _, name := range pageFiles {
 		t, err := template.New("layout").Funcs(funcMap).ParseFS(templateFS, "templates/layout.html", "templates/"+name)

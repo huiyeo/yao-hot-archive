@@ -39,11 +39,18 @@ func (s *Server) handleHomePage(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	hotEvents, err := s.store.ListHotEvents(r.Context(), isOwner, s.clk.Now(), 10)
+	if err != nil {
+		http.Error(w, "load hot events failed", http.StatusInternalServerError)
+		return
+	}
+
 	s.tmpl.render(w, http.StatusOK, "home.html", map[string]any{
 		"PageTitle":     "首页精选",
 		"ActiveNav":     "home",
 		"IsOwner":       isOwner,
 		"Interests":     interests,
+		"HotEvents":     hotEvents,
 		"Columns":       columns,
 		"TotalSelected": totalSelected,
 		"NowLabel":      s.clk.Now().In(clock.ShanghaiLocation).Format("2006-01-02 15:04"),

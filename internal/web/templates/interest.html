@@ -32,6 +32,12 @@
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <span class="badge badge-score mono">均分 {{printf "%.1f" .AverageScore}}</span>
               <span class="badge">{{.SourceTier.Label}}</span>
+              {{if .IsFollowUp}}
+                <span class="badge badge-accent">进展跟进</span>
+              {{end}}
+              {{if gt .EventID 0}}
+                <a class="badge" href="/events/{{.EventID}}">事件时间线</a>
+              {{end}}
             </div>
             <span class="muted mono">{{.PublishedAt.Format "2006-01-02 15:04"}}</span>
           </div>
@@ -46,6 +52,26 @@
           <div class="reason-box">
             <strong>入选理由：</strong>{{.SelectionReason}}
           </div>
+          {{if and (gt .EventID 0) .EventReports}}
+            <details class="reason-accordion">
+              <summary>展开事件进展（{{len .EventReports}} 篇关联报道）</summary>
+              <div class="reason-body">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                  <strong>所属事件：{{.EventTitle}}</strong>
+                  <a href="/events/{{.EventID}}">查看完整时间线 →</a>
+                </div>
+                <ul class="event-mini-list">
+                  {{range .EventReports}}
+                    <li>
+                      <span class="badge">{{.Relation.Label}}</span>
+                      <span>{{.Title}}</span>
+                      <span class="muted mono">（{{.SourceName}} · {{.OccurredAt.Format "01-02 15:04"}}）</span>
+                    </li>
+                  {{end}}
+                </ul>
+              </div>
+            </details>
+          {{end}}
           <div class="muted" style="margin-top:auto;padding-top:8px;border-top:1px solid var(--border);display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <span>{{.SourceName}}</span>
             <span>原标题：{{.OriginalTitle}}</span>

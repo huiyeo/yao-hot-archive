@@ -115,8 +115,8 @@ func TestModelConfigAndBudgetPanel(t *testing.T) {
 	if err := json.Unmarshal(mBody, &cfgs); err != nil {
 		t.Fatalf("unmarshal models: %v", err)
 	}
-	if len(cfgs) != 3 {
-		t.Fatalf("expected 3 model step configs, got %d", len(cfgs))
+	if len(cfgs) != len(domain.AllModelSteps) {
+		t.Fatalf("expected %d model step configs, got %d", len(domain.AllModelSteps), len(cfgs))
 	}
 	byStep := make(map[domain.ModelStep]domain.ModelStepConfigView, 3)
 	for _, c := range cfgs {

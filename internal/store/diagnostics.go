@@ -61,6 +61,14 @@ WHERE m.id = ?`, id)
 }
 
 func (s *Store) buildMaterialDiagnostic(ctx context.Context, mat domain.Material) (domain.MaterialDiagnostic, error) {
+	embInfo, err := s.GetMaterialEmbeddingInfo(ctx, mat.ID)
+	if err != nil {
+		return domain.MaterialDiagnostic{}, err
+	}
+	grouping, err := s.GetMaterialEventGrouping(ctx, mat.ID)
+	if err != nil {
+		return domain.MaterialDiagnostic{}, err
+	}
 	prescreens, err := s.ListPrescreensForMaterial(ctx, mat.ID)
 	if err != nil {
 		return domain.MaterialDiagnostic{}, err
@@ -83,6 +91,8 @@ func (s *Store) buildMaterialDiagnostic(ctx context.Context, mat domain.Material
 	}
 	return domain.MaterialDiagnostic{
 		Material:       mat,
+		Embedding:      embInfo,
+		EventGrouping:  grouping,
 		Prescreens:     prescreens,
 		Selections:     selections,
 		UsageLogs:      logs,

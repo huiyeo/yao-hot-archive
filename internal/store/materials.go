@@ -11,8 +11,8 @@ import (
 )
 
 // InsertMaterialIfNew persists a 资料 if neither canonical_url nor content_fingerprint exists.
-// It returns inserted=true when a new row was written, or inserted=false on duplicate.
-func (s *Store) InsertMaterialIfNew(ctx context.Context, m domain.Material) (bool, error) {
+// It returns (materialID, inserted=true, nil) when a new row was written, or (0, false, nil) on duplicate.
+func (s *Store) InsertMaterialIfNew(ctx context.Context, m domain.Material) (int64, bool, error) {
 	pubTS := m.PublishedAt.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 	colTS := m.CollectedAt.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 	canon := sql.NullString{String: m.CanonicalURL, Valid: m.CanonicalURL != ""}
@@ -24,13 +24,20 @@ INSERT OR IGNORE INTO materials (
 		m.SourceID, m.Title, m.URL, canon, m.ContentFingerprint, m.Body, pubTS, colTS,
 	)
 	if err != nil {
-		return false, fmt.Errorf("insert material: %w", err)
+		return 0, false, fmt.Errorf("insert material: %w", err)
 	}
 	affected, err := res.RowsAffected()
 	if err != nil {
-		return false, err
+		return 0, false, err
 	}
-	return affected > 0, nil
+	if affected == 0 {
+		return 0, false, nil
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, false, fmt.Errorf("material last insert id: %w", err)
+	}
+	return id, true, nil
 }
 
 // CountMaterialsCollectedOnDay returns how many 资料 a 信源 collected on the given Asia/Shanghai calendar day.

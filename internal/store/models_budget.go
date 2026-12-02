@@ -177,8 +177,8 @@ GROUP BY step`, month)
 		return domain.BudgetStatus{}, err
 	}
 
-	breakdown := make([]domain.StepUsageSummary, 0, len(domain.AllModelSteps))
-	for _, step := range domain.AllModelSteps {
+	breakdown := make([]domain.StepUsageSummary, 0, len(domain.PaidModelSteps))
+	for _, step := range domain.PaidModelSteps {
 		if sum, ok := stepMap[step]; ok {
 			breakdown = append(breakdown, sum)
 		} else {
