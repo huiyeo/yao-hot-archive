@@ -125,7 +125,7 @@ func (p *Processor) ProcessPending(ctx context.Context) (domain.PipelineRunSumma
 			return summary, err
 		}
 		if len(pending) == 0 {
-			break
+			return summary, nil
 		}
 
 		for _, item := range pending {
@@ -149,52 +149,7 @@ func (p *Processor) ProcessPending(ctx context.Context) (domain.PipelineRunSumma
 		}
 
 		if len(pending) < pendingBatchSize {
-			break
-		}
-	}
-
-	// Also group materials mounted solely to heat_driven interests when event_group is configured.
-	if outcome, err := p.processHeatDrivenGrouping(ctx, &summary); err != nil {
-		return summary, err
-	} else if outcome == outcomeBudgetTripped {
-		summary.BudgetTripped = true
-		return summary, nil
-	}
-
-	return summary, nil
-}
-
-func (p *Processor) processHeatDrivenGrouping(ctx context.Context, summary *domain.PipelineRunSummary) (stepOutcome, error) {
-	groupCfg, err := p.store.GetModelConfig(ctx, domain.ModelStepEventGroup)
-	if err != nil || !groupCfg.Ready() {
-		return outcomeContinue, err
-	}
-
-	var afterID int64
-	for {
-		mats, err := p.store.ListUngroupedHeatDrivenMaterials(ctx, afterID, pendingBatchSize)
-		if err != nil {
-			return outcomeContinue, err
-		}
-		if len(mats) == 0 {
-			return outcomeContinue, nil
-		}
-		for _, mat := range mats {
-			if ctx.Err() != nil {
-				return outcomeContinue, ctx.Err()
-			}
-			afterID = mat.ID
-			summary.ProcessedMaterials++
-			_, outcome, gErr := p.groupMaterialEvent(ctx, mat, summary)
-			if outcome != outcomeContinue {
-				return outcome, nil
-			}
-			if gErr != nil {
-				log.Printf("pipeline heat_driven material %d grouping error: %v", mat.ID, gErr)
-			}
-		}
-		if len(mats) < pendingBatchSize {
-			return outcomeContinue, nil
+			return summary, nil
 		}
 	}
 }
@@ -263,6 +218,7 @@ func (p *Processor) processMaterial(ctx context.Context, item store.PendingMater
 	}
 
 	// Stage 2: Global event grouping for prescreen-passed materials (if event_group model is configured).
+	// On transient grouping failure, defer scoring/writing so the next pass retries grouping & dedup safely.
 	selections, err := p.store.ListSelectionsForMaterial(ctx, mat.ID)
 	if err != nil {
 		return outcomeContinue, err
@@ -276,7 +232,7 @@ func (p *Processor) processMaterial(ctx context.Context, item store.PendingMater
 			return outcome, nil
 		}
 		if err != nil {
-			log.Printf("pipeline material %d event grouping error: %v", mat.ID, err)
+			return outcomeContinue, err
 		}
 	}
 
@@ -304,16 +260,18 @@ func (p *Processor) processSelection(
 ) stepOutcome {
 	// Per-interest event deduplication:
 	// If this material is a SAME_OCCURRENCE of an event that already has a 精选 in this 关注领域,
-	// keep it attached to the global 事件 without producing a duplicate 精选.
+	// keep it attached to the global 事件 without producing a duplicate 精选 (including resumed 'scored' items).
 	// SAME_STORY progressions intentionally bypass this dedup so follow-ups surface in the list.
-	if sel.Status == domain.SelectionStatusPending &&
+	if (sel.Status == domain.SelectionStatusPending || sel.Status == domain.SelectionStatusScored) &&
 		grouping != nil &&
 		grouping.EventID != nil &&
 		grouping.Relation == domain.EventRelationSameOccurrence {
 		alreadySelected, err := p.store.HasSelectedMaterialInEvent(ctx, *grouping.EventID, it.ID)
 		if err != nil {
 			log.Printf("pipeline check event dedup (%d,%d): %v", *grouping.EventID, it.ID, err)
-		} else if alreadySelected {
+			return outcomeContinue
+		}
+		if alreadySelected {
 			if err := p.store.MarkSelectionDeduped(ctx, mat.ID, it.ID, "同一事件在本关注领域已有精选，同次报道仅归入事件", p.clk.Now()); err != nil {
 				log.Printf("pipeline mark deduped (%d,%d): %v", mat.ID, it.ID, err)
 			} else {

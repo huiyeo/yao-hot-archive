@@ -3,19 +3,11 @@ package web
 import (
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/huiyeo/yao-hot/internal/domain"
 	"github.com/huiyeo/yao-hot/internal/llm"
 	"github.com/huiyeo/yao-hot/internal/store"
 )
-
-func normalizeTimelineOrder(raw string) string {
-	if strings.EqualFold(strings.TrimSpace(raw), "asc") {
-		return "asc"
-	}
-	return "desc"
-}
 
 func (s *Server) handleRecomputeEmbeddingsAPI(w http.ResponseWriter, r *http.Request) {
 	if s.pipeline == nil {
@@ -64,7 +56,7 @@ func (s *Server) handleEventDetailAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isOwner := s.auth.IsOwnerRequest(r)
-	order := normalizeTimelineOrder(r.URL.Query().Get("order"))
+	order := domain.ParseTimelineOrder(r.URL.Query().Get("order"))
 
 	detail, err := s.store.GetEventDetail(r.Context(), id, isOwner, order, s.clk.Now())
 	if err != nil {
@@ -81,7 +73,7 @@ func (s *Server) handleEventDetailPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isOwner := s.auth.IsOwnerRequest(r)
-	order := normalizeTimelineOrder(r.URL.Query().Get("order"))
+	order := domain.ParseTimelineOrder(r.URL.Query().Get("order"))
 
 	detail, err := s.store.GetEventDetail(r.Context(), id, isOwner, order, s.clk.Now())
 	if err != nil {

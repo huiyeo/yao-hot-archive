@@ -10,6 +10,7 @@ import (
 
 	"github.com/huiyeo/yao-hot/internal/domain"
 	"github.com/huiyeo/yao-hot/internal/llm"
+	"github.com/huiyeo/yao-hot/internal/store"
 	"github.com/huiyeo/yao-hot/internal/vector"
 )
 
@@ -17,6 +18,7 @@ const (
 	maxRecalledCandidates = 8
 	minVectorSimilarity   = 0.30
 	minLexicalSimilarity  = 0.15
+	embeddingBatchSize    = 100
 )
 
 func buildEmbeddingInput(title, body string) string {
@@ -59,7 +61,8 @@ func (p *Processor) EmbedMaterial(ctx context.Context, mat domain.Material) {
 }
 
 // RecomputeRecentEmbeddings recomputes embeddings for all 资料 collected in the last 14 days
-// using the currently configured embedding model, and refreshes recent event centroid vectors.
+// in bounded cursor batches (ADR-0003) using the currently configured embedding model,
+// and refreshes recent event centroid vectors.
 func (p *Processor) RecomputeRecentEmbeddings(ctx context.Context) (domain.EmbeddingRecomputeSummary, error) {
 	cfg, err := p.store.GetModelConfig(ctx, domain.ModelStepEmbedding)
 	if err != nil {
@@ -71,35 +74,44 @@ func (p *Processor) RecomputeRecentEmbeddings(ctx context.Context) (domain.Embed
 
 	now := p.clk.Now()
 	cutoff := now.Add(-time.Duration(domain.EventRecallWindowDays) * 24 * time.Hour)
-	materials, err := p.store.ListMaterialsSince(ctx, cutoff)
-	if err != nil {
-		return domain.EmbeddingRecomputeSummary{}, err
-	}
+	summary := domain.EmbeddingRecomputeSummary{Model: cfg.Model}
 
-	summary := domain.EmbeddingRecomputeSummary{
-		Model:   cfg.Model,
-		Scanned: len(materials),
-	}
-	for _, mat := range materials {
-		if ctx.Err() != nil {
-			return summary, ctx.Err()
+	var afterID int64
+	for {
+		batch, err := p.store.ListMaterialsSinceBatch(ctx, cutoff, afterID, embeddingBatchSize)
+		if err != nil {
+			return summary, err
 		}
-		text := buildEmbeddingInput(mat.Title, mat.Body)
-		if text == "" {
-			continue
+		if len(batch) == 0 {
+			break
 		}
-		vec, model, embErr := p.gateway.Embed(ctx, text)
-		if embErr != nil {
-			summary.Failed++
-			log.Printf("recompute embedding for material %d failed: %v", mat.ID, embErr)
-			continue
+		for _, mat := range batch {
+			if ctx.Err() != nil {
+				return summary, ctx.Err()
+			}
+			afterID = mat.ID
+			summary.Scanned++
+
+			text := buildEmbeddingInput(mat.Title, mat.BodyExcerpt)
+			if text == "" {
+				continue
+			}
+			vec, model, embErr := p.gateway.Embed(ctx, text)
+			if embErr != nil {
+				summary.Failed++
+				log.Printf("recompute embedding for material %d failed: %v", mat.ID, embErr)
+				continue
+			}
+			if saveErr := p.store.SaveMaterialEmbedding(ctx, mat.ID, model, vec, p.clk.Now()); saveErr != nil {
+				summary.Failed++
+				log.Printf("save recomputed embedding for material %d failed: %v", mat.ID, saveErr)
+				continue
+			}
+			summary.Updated++
 		}
-		if saveErr := p.store.SaveMaterialEmbedding(ctx, mat.ID, model, vec, p.clk.Now()); saveErr != nil {
-			summary.Failed++
-			log.Printf("save recomputed embedding for material %d failed: %v", mat.ID, saveErr)
-			continue
+		if len(batch) < embeddingBatchSize {
+			break
 		}
-		summary.Updated++
 	}
 
 	if summary.Updated > 0 {
@@ -216,9 +228,15 @@ func (p *Processor) groupMaterialEvent(
 		if errors.Is(err, llm.ErrInvalidModelOutput) {
 			// Avoid infinite re-billing on malformed output by creating a standalone event safely.
 			log.Printf("pipeline material %d event_group output invalid, creating standalone event: %v", mat.ID, err)
-			saved, createErr := p.store.CreateEventWithMaterial(
-				ctx, mat, mat.Title, "", matModel, matVec, recallMode, false, "归组输出校验失败，独立建事件", now,
-			)
+			saved, createErr := p.store.CreateEventWithMaterial(ctx, store.EventGroupingWrite{
+				Material:        mat,
+				Title:           mat.Title,
+				EmbeddingModel:  matModel,
+				EmbeddingVector: matVec,
+				RecallMode:      recallMode,
+				Reason:          "归组输出校验失败，独立建事件",
+				Now:             now,
+			})
 			if createErr != nil {
 				return nil, outcomeContinue, createErr
 			}
@@ -245,9 +263,23 @@ func (p *Processor) groupMaterialEvent(
 		}
 	}
 
+	write := store.EventGroupingWrite{
+		Material:        mat,
+		EventID:         decision.TargetEventID,
+		Title:           decision.EventTitle,
+		Summary:         decision.EventSummary,
+		Relation:        decision.Relation,
+		EmbeddingModel:  matModel,
+		EmbeddingVector: matVec,
+		RecallMode:      recallMode,
+		Reviewed:        reviewed,
+		Reason:          decision.Reason,
+		Now:             now,
+	}
+
 	switch decision.Relation {
 	case domain.EventRelationRoundup:
-		saved, err := p.store.RecordRoundupMaterial(ctx, mat, recallMode, reviewed, decision.Reason, now)
+		saved, err := p.store.RecordRoundupMaterial(ctx, write)
 		if err != nil {
 			return nil, outcomeContinue, err
 		}
@@ -256,9 +288,7 @@ func (p *Processor) groupMaterialEvent(
 
 	case domain.EventRelationSameOccurrence, domain.EventRelationSameStory:
 		if decision.TargetEventID > 0 {
-			saved, err := p.store.AttachMaterialToEvent(
-				ctx, decision.TargetEventID, mat, decision.Relation, matModel, matVec, recallMode, reviewed, decision.Reason, now,
-			)
+			saved, err := p.store.AttachMaterialToEvent(ctx, write)
 			if err != nil {
 				return nil, outcomeContinue, err
 			}
@@ -268,9 +298,7 @@ func (p *Processor) groupMaterialEvent(
 	}
 
 	// UNRELATED or unmatched target -> create a new global 事件.
-	saved, err := p.store.CreateEventWithMaterial(
-		ctx, mat, decision.EventTitle, decision.EventSummary, matModel, matVec, recallMode, reviewed, decision.Reason, now,
-	)
+	saved, err := p.store.CreateEventWithMaterial(ctx, write)
 	if err != nil {
 		return nil, outcomeContinue, err
 	}

@@ -37,8 +37,8 @@ type CollectorOptions struct {
 	MaxConcurrency      int
 	JinaReaderBaseURL   string
 	JinaAPIKey          string
-	OnMaterialInserted  func(context.Context, domain.Material)
-	OnMaterialsInserted func()
+	OnMaterialPersisted func(context.Context, domain.Material)
+	OnBatchInserted     func()
 }
 
 type fetchOptions struct {
@@ -49,15 +49,15 @@ type fetchOptions struct {
 // Collector fetches external 信源 via the injected HTTP client and Clock seams,
 // enforcing response body size caps, concurrency caps, daily quotas, and idempotent deduplication.
 type Collector struct {
-	httpClient         *http.Client
-	store              *store.Store
-	clk                clock.Clock
-	maxBodyBytes       int64
-	jinaBaseURL        string
-	jinaAPIKey         string
-	onMaterialInserted func(context.Context, domain.Material)
-	onInserted         func()
-	sem                chan struct{}
+	httpClient          *http.Client
+	store               *store.Store
+	clk                 clock.Clock
+	maxBodyBytes        int64
+	jinaBaseURL         string
+	jinaAPIKey          string
+	onMaterialPersisted func(context.Context, domain.Material)
+	onBatchInserted     func()
+	sem                 chan struct{}
 
 	activeMu sync.Mutex
 	active   map[int64]bool
@@ -85,17 +85,17 @@ func NewCollector(httpClient *http.Client, st *store.Store, clk clock.Clock, opt
 		jinaBase = defaultJinaBaseURL
 	}
 	return &Collector{
-		httpClient:         httpClient,
-		store:              st,
-		clk:                clk,
-		maxBodyBytes:       opts.MaxBodyBytes,
-		jinaBaseURL:        jinaBase,
-		jinaAPIKey:         strings.TrimSpace(opts.JinaAPIKey),
-		onMaterialInserted: opts.OnMaterialInserted,
-		onInserted:         opts.OnMaterialsInserted,
-		sem:                make(chan struct{}, opts.MaxConcurrency),
-		active:             make(map[int64]bool),
-		pushLocks:          make(map[int64]*sync.Mutex),
+		httpClient:          httpClient,
+		store:               st,
+		clk:                 clk,
+		maxBodyBytes:        opts.MaxBodyBytes,
+		jinaBaseURL:         jinaBase,
+		jinaAPIKey:          strings.TrimSpace(opts.JinaAPIKey),
+		onMaterialPersisted: opts.OnMaterialPersisted,
+		onBatchInserted:     opts.OnBatchInserted,
+		sem:                 make(chan struct{}, opts.MaxConcurrency),
+		active:              make(map[int64]bool),
+		pushLocks:           make(map[int64]*sync.Mutex),
 	}
 }
 
@@ -258,16 +258,16 @@ func (c *Collector) collectCandidates(
 		if inserted {
 			result.Inserted++
 			mat.ID = matID
-			if c.onMaterialInserted != nil {
-				c.onMaterialInserted(ctx, mat)
+			if c.onMaterialPersisted != nil {
+				c.onMaterialPersisted(ctx, mat)
 			}
 		} else {
 			result.Duplicate++
 		}
 	}
 
-	if result.Inserted > 0 && c.onInserted != nil {
-		c.onInserted()
+	if result.Inserted > 0 && c.onBatchInserted != nil {
+		c.onBatchInserted()
 	}
 	if firstItemErr != nil {
 		if result.Inserted == 0 && result.Duplicate == 0 && result.SkippedByLimit == 0 {

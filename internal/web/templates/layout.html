@@ -199,3 +199,25 @@
   {{end}}
 </body>
 </html>{{end}}
+{{define "event_accordion"}}
+{{if and (gt .EventID 0) .EventReports}}
+  <details class="reason-accordion">
+    <summary>展开事件进展（{{len .EventReports}} 篇关联报道）</summary>
+    <div class="reason-body">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+        <strong>所属事件：{{.EventTitle}}</strong>
+        <a href="/events/{{.EventID}}">查看完整时间线 →</a>
+      </div>
+      <ul class="event-mini-list">
+        {{range .EventReports}}
+          <li>
+            <span class="badge">{{.Relation.Label}}</span>
+            <span>{{.Title}}</span>
+            <span class="muted mono">（{{.SourceName}} · {{.OccurredAt.Format "01-02 15:04"}}）</span>
+          </li>
+        {{end}}
+      </ul>
+    </div>
+  </details>
+{{end}}
+{{end}}

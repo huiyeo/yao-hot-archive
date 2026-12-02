@@ -15,160 +15,48 @@ import (
 	"github.com/huiyeo/yao-hot/internal/vector"
 )
 
-// SaveMaterialEmbedding persists a float32 embedding vector for a 资料 in SQLite.
-func (s *Store) SaveMaterialEmbedding(ctx context.Context, materialID int64, model string, vec []float32, now time.Time) error {
-	if len(vec) == 0 {
-		return errors.New("embedding vector is empty")
-	}
-	blob := vector.EncodeFloat32s(vec)
-	ts := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
+// Shared SQL visibility predicates for 访客 isolation (single source of truth).
+const (
+	publicMaterialExistsSQL = `EXISTS (
+    SELECT 1
+    FROM source_interests si
+    JOIN interests i ON i.id = si.interest_id
+    WHERE si.source_id = m.source_id
+      AND i.enabled = 1
+      AND i.visibility = 'public'
+  )`
 
-	_, err := s.db.ExecContext(ctx, `
-INSERT INTO material_embeddings (material_id, model, dims, vector, updated_at)
-VALUES (?, ?, ?, ?, ?)
-ON CONFLICT(material_id) DO UPDATE SET
-	model = excluded.model,
-	dims = excluded.dims,
-	vector = excluded.vector,
-	updated_at = excluded.updated_at`,
-		materialID, model, len(vec), blob, ts,
-	)
-	if err != nil {
-		return fmt.Errorf("save material embedding %d: %w", materialID, err)
-	}
-	return nil
+	publicEventExistsSQL = `EXISTS (
+    SELECT 1
+    FROM event_materials em
+    JOIN materials m ON m.id = em.material_id
+    WHERE em.event_id = e.id
+      AND ` + publicMaterialExistsSQL + `
+  )`
+)
+
+// EventGroupingWrite bundles the shared arguments for persisting an event grouping outcome.
+type EventGroupingWrite struct {
+	Material        domain.Material
+	EventID         int64
+	Title           string
+	Summary         string
+	Relation        domain.EventRelation
+	EmbeddingModel  string
+	EmbeddingVector []float32
+	RecallMode      domain.RecallMode
+	Reviewed        bool
+	Reason          string
+	Now             time.Time
 }
 
-// GetMaterialEmbedding loads the persisted model name and float32 vector for a 资料.
-// Returns (nil, "", nil) when no embedding has been saved.
-func (s *Store) GetMaterialEmbedding(ctx context.Context, materialID int64) ([]float32, string, error) {
-	var (
-		model string
-		blob  []byte
-	)
-	err := s.db.QueryRowContext(ctx, `
-SELECT model, vector FROM material_embeddings WHERE material_id = ?`, materialID).Scan(&model, &blob)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, "", nil
-	}
-	if err != nil {
-		return nil, "", fmt.Errorf("get material embedding %d: %w", materialID, err)
-	}
-	vec, err := vector.DecodeFloat32s(blob)
-	if err != nil {
-		return nil, "", fmt.Errorf("decode material embedding %d: %w", materialID, err)
-	}
-	return vec, model, nil
-}
-
-// GetMaterialEmbeddingInfo returns metadata (without raw floats) for diagnostics.
-func (s *Store) GetMaterialEmbeddingInfo(ctx context.Context, materialID int64) (*domain.MaterialEmbeddingInfo, error) {
-	var (
-		info       domain.MaterialEmbeddingInfo
-		updatedStr string
-	)
-	err := s.db.QueryRowContext(ctx, `
-SELECT material_id, model, dims, updated_at FROM material_embeddings WHERE material_id = ?`, materialID).Scan(
-		&info.MaterialID, &info.Model, &info.Dims, &updatedStr,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("get material embedding info %d: %w", materialID, err)
-	}
-	info.UpdatedAt = parseTimestamp(updatedStr)
-	return &info, nil
-}
-
-// ListMaterialsSince returns all 资料 collected at or after cutoff (for 14-day embedding recompute).
-func (s *Store) ListMaterialsSince(ctx context.Context, cutoff time.Time) ([]domain.Material, error) {
-	cutoffTS := cutoff.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
-	rows, err := s.db.QueryContext(ctx, `
-SELECT `+materialSelectColumns+`
-FROM materials m
-JOIN sources src ON src.id = m.source_id
-WHERE m.collected_at >= ?
-ORDER BY m.id ASC`, cutoffTS)
-	if err != nil {
-		return nil, fmt.Errorf("list materials since %s: %w", cutoffTS, err)
-	}
-	defer rows.Close()
-
-	out := []domain.Material{}
-	for rows.Next() {
-		m, err := scanMaterial(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
-}
-
-// RefreshEventCentroidsSince recomputes centroid embedding vectors for active global 事件
-// whose last_activity_at >= cutoff using the latest embeddings for model.
-func (s *Store) RefreshEventCentroidsSince(ctx context.Context, cutoff time.Time, model string, now time.Time) (int, error) {
-	cutoffTS := cutoff.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
-	rows, err := s.db.QueryContext(ctx, `
-SELECT id FROM events WHERE last_activity_at >= ? ORDER BY id ASC`, cutoffTS)
-	if err != nil {
-		return 0, fmt.Errorf("list events for centroid refresh: %w", err)
-	}
-	defer rows.Close()
-
-	var eventIDs []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return 0, err
-		}
-		eventIDs = append(eventIDs, id)
-	}
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-
-	ts := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
-	refreshed := 0
-	for _, eid := range eventIDs {
-		vecRows, err := s.db.QueryContext(ctx, `
-SELECT me.vector
-FROM event_materials em
-JOIN material_embeddings me ON me.material_id = em.material_id
-WHERE em.event_id = ? AND me.model = ?`, eid, model)
-		if err != nil {
-			return refreshed, fmt.Errorf("load member embeddings for event %d: %w", eid, err)
-		}
-		var vecs [][]float32
-		for vecRows.Next() {
-			var blob []byte
-			if err := vecRows.Scan(&blob); err != nil {
-				vecRows.Close()
-				return refreshed, err
-			}
-			v, decErr := vector.DecodeFloat32s(blob)
-			if decErr == nil && len(v) > 0 {
-				vecs = append(vecs, v)
-			}
-		}
-		vecRows.Close()
-		if len(vecs) == 0 {
-			continue
-		}
-		centroid := vector.AverageVectors(vecs)
-		if len(centroid) == 0 {
-			continue
-		}
-		if _, err := s.db.ExecContext(ctx, `
-UPDATE events
-SET embedding_model = ?, embedding_dims = ?, embedding_vector = ?, embedding_count = ?, updated_at = ?
-WHERE id = ?`, model, len(centroid), vector.EncodeFloat32s(centroid), len(vecs), ts, eid); err != nil {
-			return refreshed, fmt.Errorf("update event %d centroid: %w", eid, err)
-		}
-		refreshed++
-	}
-	return refreshed, nil
+type eventRow struct {
+	id          int64
+	title       string
+	summary     string
+	seedMatID   sql.NullInt64
+	firstSeenAt time.Time
+	lastActAt   time.Time
 }
 
 // GetMaterialEventGrouping loads the persisted event grouping outcome for one 资料.
@@ -245,38 +133,29 @@ ORDER BY last_activity_at DESC, id DESC`, cutoffTS)
 	return out, rows.Err()
 }
 
-// CreateEventWithMaterial creates a new global 事件 seeded by mat and records its initial heat snapshot.
-func (s *Store) CreateEventWithMaterial(
-	ctx context.Context,
-	mat domain.Material,
-	title, summary string,
-	embModel string,
-	embVec []float32,
-	recallMode domain.RecallMode,
-	reviewed bool,
-	reason string,
-	now time.Time,
-) (domain.MaterialEventGrouping, error) {
-	title = strings.TrimSpace(title)
+// CreateEventWithMaterial creates a new global 事件 seeded by w.Material and records its initial heat snapshot.
+func (s *Store) CreateEventWithMaterial(ctx context.Context, w EventGroupingWrite) (domain.MaterialEventGrouping, error) {
+	title := strings.TrimSpace(w.Title)
 	if title == "" {
-		title = strings.TrimSpace(mat.Title)
+		title = strings.TrimSpace(w.Material.Title)
 	}
-	summary = strings.TrimSpace(summary)
+	summary := strings.TrimSpace(w.Summary)
 	if summary == "" {
-		summary = excerptText(mat.Body, 160)
+		summary = excerptText(w.Material.Body, 160)
 	}
-	occurredAt := mat.CollectedAt
+	occurredAt := w.Material.CollectedAt
 	if occurredAt.IsZero() {
-		occurredAt = now
+		occurredAt = w.Now
 	}
 	occTS := occurredAt.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
-	nowTS := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
+	nowTS := w.Now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 
 	var embBlob []byte
 	var embDims, embCount int
-	if len(embVec) > 0 && embModel != "" {
-		embBlob = vector.EncodeFloat32s(embVec)
-		embDims = len(embVec)
+	embModel := w.EmbeddingModel
+	if len(w.EmbeddingVector) > 0 && embModel != "" {
+		embBlob = vector.EncodeFloat32s(w.EmbeddingVector)
+		embDims = len(w.EmbeddingVector)
 		embCount = 1
 	} else {
 		embModel = ""
@@ -294,7 +173,7 @@ INSERT INTO events (
 	embedding_model, embedding_dims, embedding_vector, embedding_count,
 	heat, unique_sources, first_seen_at, last_activity_at, created_at, updated_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)`,
-		title, summary, mat.ID,
+		title, summary, w.Material.ID,
 		embModel, embDims, embBlob, embCount,
 		occTS, occTS, nowTS, nowTS,
 	)
@@ -310,12 +189,12 @@ INSERT INTO events (
 INSERT INTO event_materials (
 	material_id, event_id, relation, recall_mode, reviewed, reason, occurred_at, created_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		mat.ID, eventID, string(domain.EventRelationInitial), string(recallMode), boolToInt(reviewed), reason, occTS, nowTS,
+		w.Material.ID, eventID, string(domain.EventRelationInitial), string(w.RecallMode), boolToInt(w.Reviewed), w.Reason, occTS, nowTS,
 	); err != nil {
 		return domain.MaterialEventGrouping{}, fmt.Errorf("insert initial event_material: %w", err)
 	}
 
-	if _, _, err := updateEventHeatTx(ctx, tx, eventID, now, true); err != nil {
+	if _, _, err := updateEventHeatTx(ctx, tx, eventID, w.Now, true); err != nil {
 		return domain.MaterialEventGrouping{}, err
 	}
 
@@ -324,41 +203,30 @@ INSERT INTO event_materials (
 	}
 
 	return domain.MaterialEventGrouping{
-		MaterialID: mat.ID,
+		MaterialID: w.Material.ID,
 		EventID:    &eventID,
 		EventTitle: title,
 		Relation:   domain.EventRelationInitial,
-		RecallMode: recallMode,
-		Reviewed:   reviewed,
-		Reason:     reason,
+		RecallMode: w.RecallMode,
+		Reviewed:   w.Reviewed,
+		Reason:     w.Reason,
 		OccurredAt: occurredAt.In(clock.ShanghaiLocation),
-		CreatedAt:  now.In(clock.ShanghaiLocation),
+		CreatedAt:  w.Now.In(clock.ShanghaiLocation),
 	}, nil
 }
 
-// AttachMaterialToEvent attaches mat to an existing global 事件 as SAME_OCCURRENCE or SAME_STORY,
+// AttachMaterialToEvent attaches w.Material to an existing global 事件 as SAME_OCCURRENCE or SAME_STORY,
 // updates centroid embedding, last_activity_at, and records the updated heat snapshot.
-func (s *Store) AttachMaterialToEvent(
-	ctx context.Context,
-	eventID int64,
-	mat domain.Material,
-	relation domain.EventRelation,
-	embModel string,
-	embVec []float32,
-	recallMode domain.RecallMode,
-	reviewed bool,
-	reason string,
-	now time.Time,
-) (domain.MaterialEventGrouping, error) {
-	if relation != domain.EventRelationSameOccurrence && relation != domain.EventRelationSameStory {
-		return domain.MaterialEventGrouping{}, fmt.Errorf("invalid attach relation %q", relation)
+func (s *Store) AttachMaterialToEvent(ctx context.Context, w EventGroupingWrite) (domain.MaterialEventGrouping, error) {
+	if w.Relation != domain.EventRelationSameOccurrence && w.Relation != domain.EventRelationSameStory {
+		return domain.MaterialEventGrouping{}, fmt.Errorf("invalid attach relation %q", w.Relation)
 	}
-	occurredAt := mat.CollectedAt
+	occurredAt := w.Material.CollectedAt
 	if occurredAt.IsZero() {
-		occurredAt = now
+		occurredAt = w.Now
 	}
 	occTS := occurredAt.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
-	nowTS := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
+	nowTS := w.Now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -367,28 +235,28 @@ func (s *Store) AttachMaterialToEvent(
 	defer tx.Rollback()
 
 	var (
-		evTitle      string
-		curModel     string
-		curBlob      []byte
-		curCount     int
-		curLastStr   string
+		evTitle    string
+		curModel   string
+		curBlob    []byte
+		curCount   int
+		curLastStr string
 	)
 	if err := tx.QueryRowContext(ctx, `
 SELECT title, embedding_model, embedding_vector, embedding_count, last_activity_at
-FROM events WHERE id = ?`, eventID).Scan(&evTitle, &curModel, &curBlob, &curCount, &curLastStr); err != nil {
+FROM events WHERE id = ?`, w.EventID).Scan(&evTitle, &curModel, &curBlob, &curCount, &curLastStr); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return domain.MaterialEventGrouping{}, ErrNotFound
 		}
-		return domain.MaterialEventGrouping{}, fmt.Errorf("load event %d: %w", eventID, err)
+		return domain.MaterialEventGrouping{}, fmt.Errorf("load event %d: %w", w.EventID, err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO event_materials (
 	material_id, event_id, relation, recall_mode, reviewed, reason, occurred_at, created_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		mat.ID, eventID, string(relation), string(recallMode), boolToInt(reviewed), reason, occTS, nowTS,
+		w.Material.ID, w.EventID, string(w.Relation), string(w.RecallMode), boolToInt(w.Reviewed), w.Reason, occTS, nowTS,
 	); err != nil {
-		return domain.MaterialEventGrouping{}, fmt.Errorf("insert event_material (%d,%d): %w", eventID, mat.ID, err)
+		return domain.MaterialEventGrouping{}, fmt.Errorf("insert event_material (%d,%d): %w", w.EventID, w.Material.ID, err)
 	}
 
 	nextLast := curLastStr
@@ -396,19 +264,18 @@ INSERT INTO event_materials (
 		nextLast = occTS
 	}
 
-	// Update running centroid vector when model matches or event had no embedding yet.
 	nextModel := curModel
 	nextBlob := curBlob
 	nextDims := len(curBlob) / 4
 	nextCount := curCount
-	if len(embVec) > 0 && embModel != "" {
-		if curModel == "" || len(curBlob) == 0 || curModel != embModel {
-			nextModel = embModel
-			nextBlob = vector.EncodeFloat32s(embVec)
-			nextDims = len(embVec)
+	if len(w.EmbeddingVector) > 0 && w.EmbeddingModel != "" {
+		if curModel == "" || len(curBlob) == 0 || curModel != w.EmbeddingModel {
+			nextModel = w.EmbeddingModel
+			nextBlob = vector.EncodeFloat32s(w.EmbeddingVector)
+			nextDims = len(w.EmbeddingVector)
 			nextCount = 1
-		} else if existingVec, decErr := vector.DecodeFloat32s(curBlob); decErr == nil && len(existingVec) == len(embVec) {
-			updated := vector.RunningMean(existingVec, curCount, embVec)
+		} else if existingVec, decErr := vector.DecodeFloat32s(curBlob); decErr == nil && len(existingVec) == len(w.EmbeddingVector) {
+			updated := vector.RunningMean(existingVec, curCount, w.EmbeddingVector)
 			nextBlob = vector.EncodeFloat32s(updated)
 			nextDims = len(updated)
 			nextCount = curCount + 1
@@ -420,12 +287,12 @@ UPDATE events
 SET embedding_model = ?, embedding_dims = ?, embedding_vector = ?, embedding_count = ?,
     last_activity_at = ?, updated_at = ?
 WHERE id = ?`,
-		nextModel, nextDims, nextBlob, nextCount, nextLast, nowTS, eventID,
+		nextModel, nextDims, nextBlob, nextCount, nextLast, nowTS, w.EventID,
 	); err != nil {
-		return domain.MaterialEventGrouping{}, fmt.Errorf("update event %d metadata: %w", eventID, err)
+		return domain.MaterialEventGrouping{}, fmt.Errorf("update event %d metadata: %w", w.EventID, err)
 	}
 
-	if _, _, err := updateEventHeatTx(ctx, tx, eventID, now, true); err != nil {
+	if _, _, err := updateEventHeatTx(ctx, tx, w.EventID, w.Now, true); err != nil {
 		return domain.MaterialEventGrouping{}, err
 	}
 
@@ -433,35 +300,29 @@ WHERE id = ?`,
 		return domain.MaterialEventGrouping{}, fmt.Errorf("commit attach material: %w", err)
 	}
 
+	eventID := w.EventID
 	return domain.MaterialEventGrouping{
-		MaterialID: mat.ID,
+		MaterialID: w.Material.ID,
 		EventID:    &eventID,
 		EventTitle: evTitle,
-		Relation:   relation,
-		RecallMode: recallMode,
-		Reviewed:   reviewed,
-		Reason:     reason,
+		Relation:   w.Relation,
+		RecallMode: w.RecallMode,
+		Reviewed:   w.Reviewed,
+		Reason:     w.Reason,
 		OccurredAt: occurredAt.In(clock.ShanghaiLocation),
-		CreatedAt:  now.In(clock.ShanghaiLocation),
+		CreatedAt:  w.Now.In(clock.ShanghaiLocation),
 	}, nil
 }
 
 // RecordRoundupMaterial marks a 资料 as a multi-event ROUNDUP (event_id = NULL) so it never merges
 // into any single 事件 and will not be re-billed on future pipeline passes.
-func (s *Store) RecordRoundupMaterial(
-	ctx context.Context,
-	mat domain.Material,
-	recallMode domain.RecallMode,
-	reviewed bool,
-	reason string,
-	now time.Time,
-) (domain.MaterialEventGrouping, error) {
-	occurredAt := mat.CollectedAt
+func (s *Store) RecordRoundupMaterial(ctx context.Context, w EventGroupingWrite) (domain.MaterialEventGrouping, error) {
+	occurredAt := w.Material.CollectedAt
 	if occurredAt.IsZero() {
-		occurredAt = now
+		occurredAt = w.Now
 	}
 	occTS := occurredAt.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
-	nowTS := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
+	nowTS := w.Now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO event_materials (
@@ -473,20 +334,20 @@ ON CONFLICT(material_id) DO UPDATE SET
 	recall_mode = excluded.recall_mode,
 	reviewed = excluded.reviewed,
 	reason = excluded.reason`,
-		mat.ID, string(domain.EventRelationRoundup), string(recallMode), boolToInt(reviewed), reason, occTS, nowTS,
+		w.Material.ID, string(domain.EventRelationRoundup), string(w.RecallMode), boolToInt(w.Reviewed), w.Reason, occTS, nowTS,
 	)
 	if err != nil {
-		return domain.MaterialEventGrouping{}, fmt.Errorf("record roundup material %d: %w", mat.ID, err)
+		return domain.MaterialEventGrouping{}, fmt.Errorf("record roundup material %d: %w", w.Material.ID, err)
 	}
 	return domain.MaterialEventGrouping{
-		MaterialID: mat.ID,
+		MaterialID: w.Material.ID,
 		EventID:    nil,
 		Relation:   domain.EventRelationRoundup,
-		RecallMode: recallMode,
-		Reviewed:   reviewed,
-		Reason:     reason,
+		RecallMode: w.RecallMode,
+		Reviewed:   w.Reviewed,
+		Reason:     w.Reason,
 		OccurredAt: occurredAt.In(clock.ShanghaiLocation),
-		CreatedAt:  now.In(clock.ShanghaiLocation),
+		CreatedAt:  w.Now.In(clock.ShanghaiLocation),
 	}, nil
 }
 
@@ -508,186 +369,9 @@ WHERE em.event_id = ?
 	return exists > 0, nil
 }
 
-// computeEventHeatAt calculates the global 48-hour deduplicated independent 信源 热度
-// with a 24-hour half-life as of now.
-func computeEventHeatAt(ctx context.Context, q interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, eventID int64, now time.Time) (float64, int, error) {
-	rows, err := q.QueryContext(ctx, `
-SELECT m.source_id, em.occurred_at
-FROM event_materials em
-JOIN materials m ON m.id = em.material_id
-WHERE em.event_id = ?`, eventID)
-	if err != nil {
-		return 0, 0, fmt.Errorf("query event %d sources for heat: %w", eventID, err)
-	}
-	defer rows.Close()
-
-	const window = time.Duration(domain.HeatWindowHours) * time.Hour
-	latestBySource := make(map[int64]time.Time)
-	for rows.Next() {
-		var (
-			srcID  int64
-			occStr string
-		)
-		if err := rows.Scan(&srcID, &occStr); err != nil {
-			return 0, 0, err
-		}
-		occ := parseTimestamp(occStr)
-		if occ.IsZero() {
-			continue
-		}
-		age := now.Sub(occ)
-		if age >= window {
-			continue
-		}
-		if prev, ok := latestBySource[srcID]; !ok || occ.After(prev) {
-			latestBySource[srcID] = occ
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return 0, 0, err
-	}
-
-	var heat float64
-	for _, occ := range latestBySource {
-		ageHours := now.Sub(occ).Hours()
-		if ageHours < 0 {
-			ageHours = 0
-		}
-		heat += math.Pow(2, -ageHours/domain.HeatHalfLifeHours)
-	}
-	return heat, len(latestBySource), nil
-}
-
-func updateEventHeatTx(ctx context.Context, tx *sql.Tx, eventID int64, now time.Time, recordSnapshot bool) (float64, int, error) {
-	heat, uniqueSources, err := computeEventHeatAt(ctx, tx, eventID, now)
-	if err != nil {
-		return 0, 0, err
-	}
-	nowTS := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
-	if _, err := tx.ExecContext(ctx, `
-UPDATE events SET heat = ?, unique_sources = ?, updated_at = ? WHERE id = ?`,
-		heat, uniqueSources, nowTS, eventID,
-	); err != nil {
-		return 0, 0, fmt.Errorf("update event %d heat: %w", eventID, err)
-	}
-	if recordSnapshot {
-		if _, err := recordHeatSnapshotTx(ctx, tx, eventID, heat, uniqueSources, now); err != nil {
-			return 0, 0, err
-		}
-	}
-	return heat, uniqueSources, nil
-}
-
-func recordHeatSnapshotTx(ctx context.Context, tx *sql.Tx, eventID int64, heat float64, uniqueSources int, now time.Time) (bool, error) {
-	var (
-		lastHeat   float64
-		lastUnique int
-		lastRecStr string
-	)
-	err := tx.QueryRowContext(ctx, `
-SELECT heat, unique_source_count, recorded_at
-FROM event_heat_snapshots
-WHERE event_id = ?
-ORDER BY recorded_at DESC, id DESC
-LIMIT 1`, eventID).Scan(&lastHeat, &lastUnique, &lastRecStr)
-	if err == nil {
-		lastTime := parseTimestamp(lastRecStr)
-		if now.Sub(lastTime) < 5*time.Minute && math.Abs(lastHeat-heat) < 0.01 && lastUnique == uniqueSources {
-			return false, nil
-		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return false, fmt.Errorf("read last heat snapshot for event %d: %w", eventID, err)
-	}
-
-	nowTS := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO event_heat_snapshots (event_id, heat, unique_source_count, recorded_at)
-VALUES (?, ?, ?, ?)`, eventID, heat, uniqueSources, nowTS); err != nil {
-		return false, fmt.Errorf("insert heat snapshot for event %d: %w", eventID, err)
-	}
-	return true, nil
-}
-
-func excerptText(s string, maxRunes int) string {
-	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
-	runes := []rune(s)
-	if maxRunes > 0 && len(runes) > maxRunes {
-		return string(runes[:maxRunes]) + "…"
-	}
-	return s
-}
-
-// RefreshHeatSnapshots recalculates 48-hour decayed 热度 for all recently active global 事件,
-// records point-in-time snapshots for 6-hour trend comparisons, and prunes snapshots older than 14 days.
-func (s *Store) RefreshHeatSnapshots(ctx context.Context, now time.Time) (domain.HeatRefreshSummary, error) {
-	cutoff := now.Add(-time.Duration(domain.EventRecallWindowDays) * 24 * time.Hour)
-	cutoffTS := cutoff.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return domain.HeatRefreshSummary{}, fmt.Errorf("begin refresh heat snapshots: %w", err)
-	}
-	defer tx.Rollback()
-
-	rows, err := tx.QueryContext(ctx, `
-SELECT id FROM events
-WHERE last_activity_at >= ? OR heat > 0
-ORDER BY id ASC`, cutoffTS)
-	if err != nil {
-		return domain.HeatRefreshSummary{}, fmt.Errorf("list events for heat refresh: %w", err)
-	}
-	var eventIDs []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return domain.HeatRefreshSummary{}, err
-		}
-		eventIDs = append(eventIDs, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return domain.HeatRefreshSummary{}, err
-	}
-
-	var summary domain.HeatRefreshSummary
-	nowTS := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
-	for _, eid := range eventIDs {
-		heat, uniqueSources, err := computeEventHeatAt(ctx, tx, eid, now)
-		if err != nil {
-			return summary, err
-		}
-		if _, err := tx.ExecContext(ctx, `
-UPDATE events SET heat = ?, unique_sources = ?, updated_at = ? WHERE id = ?`,
-			heat, uniqueSources, nowTS, eid,
-		); err != nil {
-			return summary, fmt.Errorf("update event %d heat: %w", eid, err)
-		}
-		recorded, err := recordHeatSnapshotTx(ctx, tx, eid, heat, uniqueSources, now)
-		if err != nil {
-			return summary, err
-		}
-		summary.EvaluatedEvents++
-		if recorded {
-			summary.SnapshotsRecorded++
-		}
-	}
-
-	if _, err := tx.ExecContext(ctx, `DELETE FROM event_heat_snapshots WHERE recorded_at < ?`, cutoffTS); err != nil {
-		return summary, fmt.Errorf("prune old heat snapshots: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return summary, fmt.Errorf("commit heat snapshots: %w", err)
-	}
-	return summary, nil
-}
-
 // ListHotEvents returns the global 热点事件榜 ranked by live 48-hour decayed 热度 as of now.
-// When ownerView is false (访客), SQL strictly excludes any 事件 that lacks at least one
-// attached 资料 mounted to an enabled public 关注领域.
+// When ownerView is false (访客), SQL strictly excludes any 事件 without public 资料,
+// and only public 信源 contribute to guest-visible heat, counts, and timestamps.
 func (s *Store) ListHotEvents(ctx context.Context, ownerView bool, now time.Time, limit int) ([]domain.HotEvent, error) {
 	if limit <= 0 {
 		limit = 20
@@ -700,17 +384,7 @@ SELECT e.id, e.title, e.summary, e.seed_material_id, e.first_seen_at, e.last_act
 FROM events e
 WHERE e.last_activity_at >= ?`
 	if !ownerView {
-		query += `
-  AND EXISTS (
-    SELECT 1
-    FROM event_materials em
-    JOIN materials m ON m.id = em.material_id
-    JOIN source_interests si ON si.source_id = m.source_id
-    JOIN interests i ON i.id = si.interest_id
-    WHERE em.event_id = e.id
-      AND i.enabled = 1
-      AND i.visibility = 'public'
-  )`
+		query += ` AND ` + publicEventExistsSQL
 	}
 	query += ` ORDER BY e.last_activity_at DESC, e.id DESC`
 
@@ -720,18 +394,10 @@ WHERE e.last_activity_at >= ?`
 	}
 	defer rows.Close()
 
-	type rawEvent struct {
-		id          int64
-		title       string
-		summary     string
-		seedMatID   sql.NullInt64
-		firstSeenAt time.Time
-		lastActAt   time.Time
-	}
-	var candidates []rawEvent
+	var candidates []eventRow
 	for rows.Next() {
 		var (
-			r       rawEvent
+			r       eventRow
 			firstTS string
 			lastTS  string
 		)
@@ -748,7 +414,7 @@ WHERE e.last_activity_at >= ?`
 
 	out := make([]domain.HotEvent, 0, len(candidates))
 	for _, r := range candidates {
-		ev, err := s.buildHotEvent(ctx, r.id, r.title, r.summary, r.seedMatID, r.firstSeenAt, r.lastActAt, ownerView, now)
+		ev, err := s.buildHotEvent(ctx, r, ownerView, now)
 		if err != nil {
 			return nil, err
 		}
@@ -774,11 +440,11 @@ WHERE e.last_activity_at >= ?`
 }
 
 // GetEventDetail loads a single global 事件 along with its visibility-filtered associated 精选
-// and report/progression timeline ordered either "desc" (最新在前) or "asc" (最早在前).
+// and report/progression timeline ordered either TimelineOrderDesc (最新在前) or TimelineOrderAsc (最早在前).
 // Returns ErrNotFound when the event does not exist or is invisible to 访客.
-func (s *Store) GetEventDetail(ctx context.Context, eventID int64, ownerView bool, order string, now time.Time) (domain.EventDetail, error) {
-	if order != "asc" {
-		order = "desc"
+func (s *Store) GetEventDetail(ctx context.Context, eventID int64, ownerView bool, order domain.TimelineOrder, now time.Time) (domain.EventDetail, error) {
+	if order != domain.TimelineOrderAsc {
+		order = domain.TimelineOrderDesc
 	}
 
 	query := `
@@ -786,36 +452,25 @@ SELECT e.id, e.title, e.summary, e.seed_material_id, e.first_seen_at, e.last_act
 FROM events e
 WHERE e.id = ?`
 	if !ownerView {
-		query += `
-  AND EXISTS (
-    SELECT 1
-    FROM event_materials em
-    JOIN materials m ON m.id = em.material_id
-    JOIN source_interests si ON si.source_id = m.source_id
-    JOIN interests i ON i.id = si.interest_id
-    WHERE em.event_id = e.id
-      AND i.enabled = 1
-      AND i.visibility = 'public'
-  )`
+		query += ` AND ` + publicEventExistsSQL
 	}
 
 	var (
-		id        int64
-		title     string
-		summary   string
-		seedMatID sql.NullInt64
-		firstTS   string
-		lastTS    string
+		row     eventRow
+		firstTS string
+		lastTS  string
 	)
-	err := s.db.QueryRowContext(ctx, query, eventID).Scan(&id, &title, &summary, &seedMatID, &firstTS, &lastTS)
+	err := s.db.QueryRowContext(ctx, query, eventID).Scan(&row.id, &row.title, &row.summary, &row.seedMatID, &firstTS, &lastTS)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.EventDetail{}, ErrNotFound
 	}
 	if err != nil {
 		return domain.EventDetail{}, fmt.Errorf("get event %d: %w", eventID, err)
 	}
+	row.firstSeenAt = parseTimestamp(firstTS)
+	row.lastActAt = parseTimestamp(lastTS)
 
-	hot, err := s.buildHotEvent(ctx, id, title, summary, seedMatID, parseTimestamp(firstTS), parseTimestamp(lastTS), ownerView, now)
+	hot, err := s.buildHotEvent(ctx, row, ownerView, now)
 	if err != nil {
 		return domain.EventDetail{}, err
 	}
@@ -837,23 +492,38 @@ WHERE e.id = ?`
 	}, nil
 }
 
-func (s *Store) buildHotEvent(
-	ctx context.Context,
-	eventID int64,
-	title, summary string,
-	seedMatID sql.NullInt64,
-	firstSeenAt, lastActAt time.Time,
-	ownerView bool,
-	now time.Time,
-) (domain.HotEvent, error) {
-	heat, uniqueSources, err := computeEventHeatAt(ctx, s.db, eventID, now)
+func (s *Store) buildHotEvent(ctx context.Context, row eventRow, ownerView bool, now time.Time) (domain.HotEvent, error) {
+	heat, uniqueSources, err := computeEventHeatAt(ctx, s.db, row.id, ownerView, now)
 	if err != nil {
 		return domain.HotEvent{}, err
 	}
 
-	prevHeat, hasBaseline, err := s.lookupHeatBaseline6h(ctx, eventID, now)
+	visibleReports, followUps, visFirst, visLast, err := s.summarizeVisibleEventReports(ctx, row.id, ownerView)
 	if err != nil {
 		return domain.HotEvent{}, err
+	}
+
+	firstSeenAt := row.firstSeenAt
+	lastActAt := row.lastActAt
+	if !ownerView {
+		if !visFirst.IsZero() {
+			firstSeenAt = visFirst
+		}
+		if !visLast.IsZero() {
+			lastActAt = visLast
+		}
+	}
+
+	prevHeat, hasBaseline, err := s.lookupHeatBaseline6h(ctx, row.id, now)
+	if err != nil {
+		return domain.HotEvent{}, err
+	}
+	// When viewing as 访客, compute the 6h-ago public baseline directly so private spikes never leak trend badges.
+	if !ownerView && hasBaseline {
+		prevHeat, _, err = computeEventHeatAt(ctx, s.db, row.id, false, now.Add(-time.Duration(domain.HeatCompareHours)*time.Hour))
+		if err != nil {
+			return domain.HotEvent{}, err
+		}
 	}
 
 	trend := domain.HeatTrendSteady
@@ -861,38 +531,18 @@ func (s *Store) buildHotEvent(
 		compareWindow := time.Duration(domain.HeatCompareHours) * time.Hour
 		if !hasBaseline && now.Sub(firstSeenAt) < compareWindow {
 			trend = domain.HeatTrendNew
-		} else if heat > prevHeat+0.05 {
+		} else if hasBaseline && heat > prevHeat+0.05 {
 			trend = domain.HeatTrendRising
 		}
 	}
 
-	visibleReports, followUps, err := s.countVisibleEventReports(ctx, eventID, ownerView)
+	title, summary, err := s.sanitizeEventTextForGuest(ctx, row.id, row.seedMatID, row.title, row.summary, ownerView)
 	if err != nil {
 		return domain.HotEvent{}, err
 	}
 
-	// Prevent private seed text from leaking into mixed events when viewed by 访客.
-	if !ownerView && seedMatID.Valid {
-		pubSeed, err := s.isMaterialPubliclyVisible(ctx, seedMatID.Int64)
-		if err != nil {
-			return domain.HotEvent{}, err
-		}
-		if !pubSeed {
-			pubTitle, pubSummary, err := s.lookupPublicFallbackEventText(ctx, eventID)
-			if err != nil {
-				return domain.HotEvent{}, err
-			}
-			if pubTitle != "" {
-				title = pubTitle
-			}
-			if pubSummary != "" {
-				summary = pubSummary
-			}
-		}
-	}
-
 	return domain.HotEvent{
-		ID:                 eventID,
+		ID:                 row.id,
 		Title:              title,
 		Summary:            summary,
 		Heat:               heat,
@@ -908,46 +558,63 @@ func (s *Store) buildHotEvent(
 	}, nil
 }
 
-func (s *Store) lookupHeatBaseline6h(ctx context.Context, eventID int64, now time.Time) (float64, bool, error) {
-	target := now.Add(-time.Duration(domain.HeatCompareHours) * time.Hour)
-	targetTS := target.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
-	var prev float64
-	err := s.db.QueryRowContext(ctx, `
-SELECT heat
-FROM event_heat_snapshots
-WHERE event_id = ? AND recorded_at <= ?
-ORDER BY recorded_at DESC, id DESC
-LIMIT 1`, eventID, targetTS).Scan(&prev)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
+// sanitizeEventTextForGuest ensures a mixed event never exposes private-only seed title/summary to 访客,
+// including when seed_material_id became NULL after deletion.
+func (s *Store) sanitizeEventTextForGuest(
+	ctx context.Context,
+	eventID int64,
+	seedMatID sql.NullInt64,
+	title, summary string,
+	ownerView bool,
+) (string, string, error) {
+	if ownerView {
+		return title, summary, nil
 	}
+	if seedMatID.Valid {
+		pubSeed, err := s.isMaterialPubliclyVisible(ctx, seedMatID.Int64)
+		if err != nil {
+			return "", "", err
+		}
+		if pubSeed {
+			return title, summary, nil
+		}
+	}
+	pubTitle, pubSummary, err := s.lookupPublicFallbackEventText(ctx, eventID)
 	if err != nil {
-		return 0, false, fmt.Errorf("lookup 6h heat baseline for event %d: %w", eventID, err)
+		return "", "", err
 	}
-	return prev, true, nil
+	if pubTitle != "" {
+		title = pubTitle
+	}
+	if pubSummary != "" {
+		summary = pubSummary
+	}
+	return title, summary, nil
 }
 
-func (s *Store) countVisibleEventReports(ctx context.Context, eventID int64, ownerView bool) (total, followUps int, err error) {
+func (s *Store) summarizeVisibleEventReports(ctx context.Context, eventID int64, ownerView bool) (total, followUps int, firstSeen, lastAct time.Time, err error) {
 	query := `
-SELECT COUNT(1), COALESCE(SUM(CASE WHEN em.relation = 'SAME_STORY' THEN 1 ELSE 0 END), 0)
+SELECT COUNT(1),
+       COALESCE(SUM(CASE WHEN em.relation = 'SAME_STORY' THEN 1 ELSE 0 END), 0),
+       COALESCE(MIN(em.occurred_at), ''),
+       COALESCE(MAX(em.occurred_at), '')
 FROM event_materials em
 JOIN materials m ON m.id = em.material_id
 WHERE em.event_id = ?`
 	if !ownerView {
-		query += `
-  AND EXISTS (
-    SELECT 1
-    FROM source_interests si
-    JOIN interests i ON i.id = si.interest_id
-    WHERE si.source_id = m.source_id
-      AND i.enabled = 1
-      AND i.visibility = 'public'
-  )`
+		query += ` AND ` + publicMaterialExistsSQL
 	}
-	if err := s.db.QueryRowContext(ctx, query, eventID).Scan(&total, &followUps); err != nil {
-		return 0, 0, fmt.Errorf("count visible reports for event %d: %w", eventID, err)
+	var minStr, maxStr string
+	if err := s.db.QueryRowContext(ctx, query, eventID).Scan(&total, &followUps, &minStr, &maxStr); err != nil {
+		return 0, 0, time.Time{}, time.Time{}, fmt.Errorf("summarize visible reports for event %d: %w", eventID, err)
 	}
-	return total, followUps, nil
+	if minStr != "" {
+		firstSeen = parseTimestamp(minStr)
+	}
+	if maxStr != "" {
+		lastAct = parseTimestamp(maxStr)
+	}
+	return total, followUps, firstSeen, lastAct, nil
 }
 
 func (s *Store) isMaterialPubliclyVisible(ctx context.Context, materialID int64) (bool, error) {
@@ -955,11 +622,7 @@ func (s *Store) isMaterialPubliclyVisible(ctx context.Context, materialID int64)
 	err := s.db.QueryRowContext(ctx, `
 SELECT COUNT(1)
 FROM materials m
-JOIN source_interests si ON si.source_id = m.source_id
-JOIN interests i ON i.id = si.interest_id
-WHERE m.id = ?
-  AND i.enabled = 1
-  AND i.visibility = 'public'`, materialID).Scan(&exists)
+WHERE m.id = ? AND `+publicMaterialExistsSQL, materialID).Scan(&exists)
 	if err != nil {
 		return false, fmt.Errorf("check material %d public visibility: %w", materialID, err)
 	}
@@ -993,14 +656,7 @@ SELECT m.title, m.body
 FROM event_materials em
 JOIN materials m ON m.id = em.material_id
 WHERE em.event_id = ?
-  AND EXISTS (
-    SELECT 1
-    FROM source_interests si
-    JOIN interests i ON i.id = si.interest_id
-    WHERE si.source_id = m.source_id
-      AND i.enabled = 1
-      AND i.visibility = 'public'
-  )
+  AND `+publicMaterialExistsSQL+`
 ORDER BY em.occurred_at ASC, m.id ASC
 LIMIT 1`, eventID).Scan(&matTitle, &matBody)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1012,7 +668,7 @@ LIMIT 1`, eventID).Scan(&matTitle, &matBody)
 	return matTitle, excerptText(matBody, 160), nil
 }
 
-func (s *Store) listEventTimelineItems(ctx context.Context, eventID int64, ownerView bool, order string) ([]domain.EventTimelineItem, error) {
+func (s *Store) listEventTimelineItems(ctx context.Context, eventID int64, ownerView bool, order domain.TimelineOrder) ([]domain.EventTimelineItem, error) {
 	query := `
 SELECT m.id, m.title, m.url, m.body, m.source_id, src.name, src.tier,
        em.relation, em.reason, m.published_at, em.occurred_at
@@ -1021,17 +677,9 @@ JOIN materials m ON m.id = em.material_id
 JOIN sources src ON src.id = m.source_id
 WHERE em.event_id = ?`
 	if !ownerView {
-		query += `
-  AND EXISTS (
-    SELECT 1
-    FROM source_interests si
-    JOIN interests i ON i.id = si.interest_id
-    WHERE si.source_id = m.source_id
-      AND i.enabled = 1
-      AND i.visibility = 'public'
-  )`
+		query += ` AND ` + publicMaterialExistsSQL
 	}
-	if order == "asc" {
+	if order == domain.TimelineOrderAsc {
 		query += ` ORDER BY em.occurred_at ASC, m.id ASC`
 	} else {
 		query += ` ORDER BY em.occurred_at DESC, m.id DESC`
@@ -1137,4 +785,11 @@ WHERE em.event_id = ?
 	return out, rows.Err()
 }
 
-
+func excerptText(s string, maxRunes int) string {
+	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+	runes := []rune(s)
+	if maxRunes > 0 && len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "…"
+	}
+	return s
+}

@@ -649,14 +649,18 @@ func TestGlobalHeatDecaySnapshotsNewAndRising(t *testing.T) {
 	guest := h.NewClient()
 
 	worldID := mustCreateInterest(t, h, owner, map[string]any{
-		"name":           "国际新闻",
-		"slug":           "world",
-		"visibility":     "public",
-		"selection_mode": "heat_driven",
+		"name":            "国际要闻",
+		"slug":            "world",
+		"visibility":      "public",
+		"selection_mode":  "per_item",
+		"threshold_tier1": 90,
+		"threshold_tier2": 90,
+		"threshold_tier3": 90,
 	})
 
 	llmBase := h.HandleExternal("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
+			Model    string `json:"model"`
 			Messages []struct {
 				Role    string `json:"role"`
 				Content string `json:"content"`
@@ -671,21 +675,29 @@ func TestGlobalHeatDecaySnapshotsNewAndRising(t *testing.T) {
 		}
 
 		var content string
-		switch {
-		case strings.Contains(userMsg, "能源峰会首发"):
-			content = `{"relation":"UNRELATED","target_event_id":0,"event_title":"全球能源峰会达成协议","event_summary":"多国在能源峰会签署减排协议。","reason":"新建事件A"}`
-		case strings.Contains(userMsg, "能源峰会"):
-			content = `{"relation":"SAME_OCCURRENCE","target_event_id":1,"event_title":"全球能源峰会达成协议","event_summary":"同事件报道。","reason":"归入事件A"}`
-		case strings.Contains(userMsg, "月球基地"):
-			content = `{"relation":"UNRELATED","target_event_id":0,"event_title":"月球南极科研基地计划公布","event_summary":"多国航天局公布月球南极联合计划。","reason":"新建事件B"}`
+		switch req.Model {
+		case "mock-prescreen-model":
+			content = fmt.Sprintf(`{"results":[{"interest_id":%d,"verdict":"PASS","reason":"相关"}]}`, worldID)
+		case "mock-score-model":
+			content = `{"score":50,"reason":"低于门槛，仅用于验证热度"}`
 		default:
-			content = `{"relation":"UNRELATED","target_event_id":0,"event_title":"其他事件","event_summary":"摘要","reason":"默认"}`
+			switch {
+			case strings.Contains(userMsg, "能源峰会首发"):
+				content = `{"relation":"UNRELATED","target_event_id":0,"event_title":"全球能源峰会达成协议","event_summary":"多国在能源峰会签署减排协议。","reason":"新建事件A"}`
+			case strings.Contains(userMsg, "能源峰会"):
+				content = `{"relation":"SAME_OCCURRENCE","target_event_id":1,"event_title":"全球能源峰会达成协议","event_summary":"同事件报道。","reason":"归入事件A"}`
+			case strings.Contains(userMsg, "月球基地"):
+				content = `{"relation":"UNRELATED","target_event_id":0,"event_title":"月球南极科研基地计划公布","event_summary":"多国航天局公布月球南极联合计划。","reason":"新建事件B"}`
+			default:
+				content = `{"relation":"UNRELATED","target_event_id":0,"event_title":"其他事件","event_summary":"摘要","reason":"默认"}`
+			}
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(openAIChatResponse(content, 200, 100))
 	})
 	llmBase = strings.TrimSuffix(llmBase, "/chat/completions")
 
+	configureAllModelSteps(t, h, owner, llmBase, 0.5, 1.0)
 	resp, body := h.DoJSON(owner, http.MethodPut, "/admin/api/models/event_group", map[string]any{
 		"base_url":            llmBase,
 		"model":               "mock-event-group",
@@ -1069,15 +1081,18 @@ func TestEventGroupingBudgetTripAndPrivateSeedSanitization(t *testing.T) {
 	guest := h.NewClient()
 
 	pubAI := mustCreateInterest(t, h, owner, map[string]any{
-		"name": "AI", "slug": "ai", "visibility": "public", "selection_mode": "heat_driven",
+		"name": "AI", "slug": "ai", "visibility": "public", "selection_mode": "per_item",
+		"threshold_tier1": 90, "threshold_tier2": 90, "threshold_tier3": 90,
 	})
 	privSec := mustCreateInterest(t, h, owner, map[string]any{
-		"name": "内部情报", "slug": "internal-intel", "visibility": "private", "selection_mode": "heat_driven",
+		"name": "内部情报", "slug": "internal-intel", "visibility": "private", "selection_mode": "per_item",
+		"threshold_tier1": 90, "threshold_tier2": 90, "threshold_tier3": 90,
 	})
 
 	var (
-		embedCalls atomic.Int32
-		paidCalls  atomic.Int32
+		embedCalls        atomic.Int32
+		paidEventGrpCalls atomic.Int32
+		failEventGrpOnce  atomic.Bool
 	)
 	embedEndpoint := h.HandleExternal("/v1/embeddings", func(w http.ResponseWriter, r *http.Request) {
 		embedCalls.Add(1)
@@ -1087,8 +1102,8 @@ func TestEventGroupingBudgetTripAndPrivateSeedSanitization(t *testing.T) {
 	llmBase := strings.TrimSuffix(embedEndpoint, "/embeddings")
 
 	h.HandleExternal("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
-		paidCalls.Add(1)
 		var req struct {
+			Model    string `json:"model"`
 			Messages []struct {
 				Role    string `json:"role"`
 				Content string `json:"content"`
@@ -1103,16 +1118,38 @@ func TestEventGroupingBudgetTripAndPrivateSeedSanitization(t *testing.T) {
 		}
 
 		var content string
-		if strings.Contains(userMsg, "私密首发种子") {
-			content = `{"relation":"UNRELATED","target_event_id":0,"event_title":"绝密渠道专属标题SECRET99","event_summary":"绝密渠道专属摘要SECRET99","reason":"私密首发"}`
-		} else {
-			content = `{"relation":"SAME_OCCURRENCE","target_event_id":1,"event_title":"公开跟进标题","event_summary":"公开跟进摘要","reason":"同事件"}`
+		var inTok, outTok int
+		switch req.Model {
+		case "mock-prescreen-model":
+			if strings.Contains(userMsg, "私密首发种子") || strings.Contains(userMsg, "私密延迟报道") {
+				content = fmt.Sprintf(`{"results":[{"interest_id":%d,"verdict":"PASS","reason":"私密"}]}`, privSec)
+			} else {
+				content = fmt.Sprintf(`{"results":[{"interest_id":%d,"verdict":"PASS","reason":"公开"}]}`, pubAI)
+			}
+			inTok, outTok = 100, 50
+		case "mock-score-model":
+			content = `{"score":50,"reason":"低于门槛"}`
+			inTok, outTok = 100, 50
+		case "mock-eg":
+			if failEventGrpOnce.CompareAndSwap(true, false) {
+				http.Error(w, "transient group outage", http.StatusServiceUnavailable)
+				return
+			}
+			paidEventGrpCalls.Add(1)
+			if strings.Contains(userMsg, "私密首发种子") {
+				content = `{"relation":"UNRELATED","target_event_id":0,"event_title":"绝密渠道专属标题SECRET99","event_summary":"绝密渠道专属摘要SECRET99","reason":"私密首发"}`
+			} else {
+				content = `{"relation":"SAME_OCCURRENCE","target_event_id":1,"event_title":"公开跟进标题","event_summary":"公开跟进摘要","reason":"同事件"}`
+			}
+			// 1000 in @ $50/1M ($0.05) + 500 out @ $100/1M ($0.05) = $0.10 per event_group call.
+			inTok, outTok = 1000, 500
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		// 1000 in @ $50/1M ($0.05) + 500 out @ $100/1M ($0.05) = $0.10 per call.
-		_ = json.NewEncoder(w).Encode(openAIChatResponse(content, 1000, 500))
+		_ = json.NewEncoder(w).Encode(openAIChatResponse(content, inTok, outTok))
 	})
 
+	// Configure prescreen/score/write at $0 so only event_group drives budget cap deterministically.
+	configureAllModelSteps(t, h, owner, llmBase, 0.0, 0.0)
 	h.DoJSON(owner, http.MethodPut, "/admin/api/models/embedding", map[string]any{
 		"base_url": llmBase, "model": "BAAI/bge-m3", "enabled": true,
 	})
@@ -1120,8 +1157,8 @@ func TestEventGroupingBudgetTripAndPrivateSeedSanitization(t *testing.T) {
 		"base_url": llmBase, "model": "mock-eg", "api_key": "sk-eg",
 		"input_price_per_1m": 50.0, "output_price_per_1m": 100.0, "enabled": true,
 	})
-	// Cap budget at $0.20 -> allows exactly 2 paid event_group calls!
-	h.DoJSON(owner, http.MethodPut, "/admin/api/budget", map[string]any{"monthly_limit_usd": 0.20})
+	// Cap budget at $0.30 -> allows 3 paid event_group calls.
+	h.DoJSON(owner, http.MethodPut, "/admin/api/budget", map[string]any{"monthly_limit_usd": 0.30})
 
 	mustCreateSource(t, h, owner, map[string]any{
 		"name": "私密首发源", "kind": "push", "tier": 1, "push_token": "tok-pseed", "interest_ids": []int64{privSec},
@@ -1148,21 +1185,31 @@ func TestEventGroupingBudgetTripAndPrivateSeedSanitization(t *testing.T) {
 	}
 
 	// 1. Private source seeds Event #1 with secret title "绝密渠道专属标题SECRET99" (1st paid call = $0.10).
+	//    Advance 15m between ingest and pipeline run to verify delayed snapshot does NOT cause false "上升" at +6h05m!
 	pushOnly("tok-pseed", "私密首发种子：内部独家", "https://example.com/pseed-1")
+	h.Clock.Advance(15 * time.Minute)
 	r1, _ := h.DoJSON(owner, http.MethodPost, "/admin/api/pipeline/run", nil)
 	if r1.StatusCode != http.StatusOK {
 		t.Fatalf("pipeline run 1 status=%d", r1.StatusCode)
 	}
 
-	// 2. Public source joins Event #1 (2nd paid call = $0.10 -> total $0.20 -> trips budget circuit breaker!).
-	h.Clock.Advance(15 * time.Minute)
+	// Verify decaying event with delayed snapshot (at T0+6h05m, before snapshot+6h) is NOT falsely badged "上升".
+	h.Clock.Advance(5*time.Hour + 50*time.Minute) // now T0 + 6h05m; snapshot was at T0 + 15m
+	_, ownerHot6hBody := h.DoJSON(owner, http.MethodGet, "/api/events/hot", nil)
+	var ownerHot6h []domain.HotEvent
+	_ = json.Unmarshal(ownerHot6hBody, &ownerHot6h)
+	if len(ownerHot6h) != 1 || ownerHot6h[0].Trend == domain.HeatTrendRising {
+		t.Fatalf("decaying event without 6h baseline snapshot must NOT be falsely badged 上升: %+v", ownerHot6h)
+	}
+
+	// 2. Public source joins Event #1 (2nd paid call = $0.20 total).
 	pushOnly("tok-pub2", "公开后续标题：正式公告发布", "https://example.com/pub2-1")
 	r2, _ := h.DoJSON(owner, http.MethodPost, "/admin/api/pipeline/run", nil)
 	if r2.StatusCode != http.StatusOK {
 		t.Fatalf("pipeline run 2 status=%d", r2.StatusCode)
 	}
 
-	// Verify mixed Event #1 is visible to guest, WITHOUT leaking private seed title/summary "SECRET99"!
+	// Verify mixed Event #1 is visible to guest, WITHOUT leaking private seed title/summary "SECRET99" OR private source count!
 	gResp, gHTML := h.GetHTML(guest, "/events/1")
 	if gResp.StatusCode != http.StatusOK {
 		t.Fatalf("guest GET /events/1 status=%d", gResp.StatusCode)
@@ -1178,29 +1225,182 @@ func TestEventGroupingBudgetTripAndPrivateSeedSanitization(t *testing.T) {
 		t.Fatalf("PRIVACY LEAK: private seed title leaked into guest homepage hot events leaderboard")
 	}
 
-	// 3. Budget is now tripped ($0.20 / $0.20): ingesting a 3rd material still embeds (free!)
-	//    while making ZERO additional paid event_group calls!
-	embedBefore := embedCalls.Load()
-	paidBefore := paidCalls.Load()
-	h.Clock.Advance(15 * time.Minute)
-	pushOnly("tok-pub2", "熔断后第三篇资料：免费向量继续但停止付费归组", "https://example.com/pub2-tripped")
+	// Guest UniqueSourceCount must count ONLY public sources (1), while owner sees both (2)!
+	_, guestEvAPIBody := h.DoJSON(guest, http.MethodGet, "/api/events/1", nil)
+	var guestDetail domain.EventDetail
+	_ = json.Unmarshal(guestEvAPIBody, &guestDetail)
+	_, ownerEvAPIBody := h.DoJSON(owner, http.MethodGet, "/api/events/1", nil)
+	var ownerDetail domain.EventDetail
+	_ = json.Unmarshal(ownerEvAPIBody, &ownerDetail)
+	if guestDetail.Event.UniqueSourceCount != 1 || ownerDetail.Event.UniqueSourceCount != 2 {
+		t.Fatalf("private source count leaked to guest: guest=%d owner=%d",
+			guestDetail.Event.UniqueSourceCount, ownerDetail.Event.UniqueSourceCount)
+	}
 
-	r3, b3 := h.DoJSON(owner, http.MethodPost, "/admin/api/pipeline/run", nil)
+	// 3. Advance +48h so the public report ages out (>48h), then add ONLY a private-only report (3rd paid call = $0.30 -> trips budget!).
+	//    Owner sees Event #1 active on hot list; guest MUST NOT see it on hot list since zero public sources reported in last 48h!
+	h.Clock.Advance(48 * time.Hour)
+	pushOnly("tok-pseed", "私密延迟报道：48小时后仅私密信源更新", "https://example.com/pseed-late")
+	r3, _ := h.DoJSON(owner, http.MethodPost, "/admin/api/pipeline/run", nil)
 	if r3.StatusCode != http.StatusOK {
 		t.Fatalf("pipeline run 3 status=%d", r3.StatusCode)
 	}
-	var sum3 domain.PipelineRunSummary
-	_ = json.Unmarshal(b3, &sum3)
-	if !sum3.BudgetTripped {
-		t.Fatalf("expected BudgetTripped=true, got %+v", sum3)
+	_, gHotLateBody := h.DoJSON(guest, http.MethodGet, "/api/events/hot", nil)
+	var gHotLate []domain.HotEvent
+	_ = json.Unmarshal(gHotLateBody, &gHotLate)
+	if len(gHotLate) != 0 {
+		t.Fatalf("mixed event with ONLY private activity in last 48h must NOT appear in guest hot events: %+v", gHotLate)
+	}
+	_, oHotLateBody := h.DoJSON(owner, http.MethodGet, "/api/events/hot", nil)
+	var oHotLate []domain.HotEvent
+	_ = json.Unmarshal(oHotLateBody, &oHotLate)
+	if len(oHotLate) != 1 {
+		t.Fatalf("owner should still see active mixed event on hot list, got %+v", oHotLate)
+	}
+
+	// 4. Budget is now tripped ($0.30 / $0.30): ingesting a 4th material still embeds (free!)
+	//    while making ZERO additional paid event_group calls!
+	embedBefore := embedCalls.Load()
+	paidBefore := paidEventGrpCalls.Load()
+	h.Clock.Advance(15 * time.Minute)
+	pushOnly("tok-pub2", "熔断后第四篇资料：免费向量继续但停止付费归组", "https://example.com/pub2-tripped")
+
+	r4, b4 := h.DoJSON(owner, http.MethodPost, "/admin/api/pipeline/run", nil)
+	if r4.StatusCode != http.StatusOK {
+		t.Fatalf("pipeline run 4 status=%d", r4.StatusCode)
+	}
+	var sum4 domain.PipelineRunSummary
+	_ = json.Unmarshal(b4, &sum4)
+	if !sum4.BudgetTripped {
+		t.Fatalf("expected BudgetTripped=true, got %+v", sum4)
 	}
 	if embedCalls.Load() != embedBefore+1 {
 		t.Fatalf("free embedding should still run during budget trip: before=%d after=%d", embedBefore, embedCalls.Load())
 	}
-	if paidCalls.Load() != paidBefore {
-		t.Fatalf("ZERO paid event_group calls allowed during budget trip: before=%d after=%d", paidBefore, paidCalls.Load())
+	if paidEventGrpCalls.Load() != paidBefore {
+		t.Fatalf("ZERO paid event_group calls allowed during budget trip: before=%d after=%d", paidBefore, paidEventGrpCalls.Load())
 	}
 }
+
+func TestTransientEventGroupFailureDefersDedupSafely(t *testing.T) {
+	h := testkit.NewHarness(t)
+	owner := h.LoginAsOwner()
+	guest := h.NewClient()
+
+	aiID := mustCreateInterest(t, h, owner, map[string]any{
+		"name": "AI", "slug": "ai", "visibility": "public", "selection_mode": "per_item",
+		"threshold_tier1": 60, "threshold_tier2": 65, "threshold_tier3": 76,
+	})
+
+	var (
+		groupOutage    atomic.Bool
+		dupScoreCalls  atomic.Int32
+	)
+	llmBase := h.HandleExternal("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var userMsg string
+		for _, m := range req.Messages {
+			if m.Role == "user" {
+				userMsg += m.Content + "\n"
+			}
+		}
+
+		var content string
+		switch req.Model {
+		case "mock-prescreen-model":
+			content = fmt.Sprintf(`{"results":[{"interest_id":%d,"verdict":"PASS","reason":"相关"}]}`, aiID)
+		case "mock-eg":
+			if groupOutage.Load() {
+				http.Error(w, "event_group temporary outage", http.StatusServiceUnavailable)
+				return
+			}
+			if strings.Contains(userMsg, "故障恢复首发") {
+				content = `{"relation":"UNRELATED","target_event_id":0,"event_title":"星云编译器发布","event_summary":"发布新一代星云编译器。","reason":"新建"}`
+			} else {
+				content = `{"relation":"SAME_OCCURRENCE","target_event_id":1,"event_title":"星云编译器发布","event_summary":"同次报道。","reason":"重复报道"}`
+			}
+		case "mock-score-model":
+			if strings.Contains(userMsg, "故障恢复重复") {
+				dupScoreCalls.Add(1)
+			}
+			content = `{"score":88,"reason":"高质量"}`
+		case "mock-write-model":
+			content = `{"zh_title":"星云编译器正式发布","zh_summary":"答案前置：星云编译器将编译耗时减半。","selection_reason":"核心基建"}`
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(openAIChatResponse(content, 100, 50))
+	})
+	llmBase = strings.TrimSuffix(llmBase, "/chat/completions")
+
+	configureAllModelSteps(t, h, owner, llmBase, 0.5, 1.0)
+	h.DoJSON(owner, http.MethodPut, "/admin/api/models/event_group", map[string]any{
+		"base_url": llmBase, "model": "mock-eg", "api_key": "sk-eg", "enabled": true,
+	})
+
+	mustCreateSource(t, h, owner, map[string]any{
+		"name": "测试推送源", "kind": "push", "tier": 1, "push_token": "tok-eg-retry", "interest_ids": []int64{aiID},
+	})
+
+	push := func(title, link string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, h.Server.URL+"/api/push", strings.NewReader(fmt.Sprintf(
+			`{"materials":[{"title":%q,"url":%q,"body":"星云编译器正式发布并将编译耗时减半。"}]}`, title, link,
+		)))
+		req.Header.Set("Authorization", "Bearer tok-eg-retry")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := guest.Do(req)
+		if err != nil {
+			t.Fatalf("push: %v", err)
+		}
+		resp.Body.Close()
+	}
+
+	// 1. First report succeeds and becomes 精选 for Event #1 in AI.
+	push("故障恢复首发：星云编译器发布", "https://example.com/nebula-1")
+	h.DoJSON(owner, http.MethodPost, "/admin/api/pipeline/run", nil)
+
+	// 2. Second report (SAME_OCCURRENCE) arrives while event_group is returning 503.
+	//    Pipeline MUST defer scoring/writing (0 score calls) rather than bypassing dedup!
+	groupOutage.Store(true)
+	push("故障恢复重复：星云编译器同次报道", "https://example.com/nebula-2")
+	h.DoJSON(owner, http.MethodPost, "/admin/api/pipeline/run", nil)
+	if got := dupScoreCalls.Load(); got != 0 {
+		t.Fatalf("transient event_group outage must defer scoring instead of bypassing dedup; got %d score calls", got)
+	}
+
+	// 3. event_group recovers -> next pass groups as SAME_OCCURRENCE and marks AI selection 'deduped' with 0 score calls!
+	groupOutage.Store(false)
+	h.DoJSON(owner, http.MethodPost, "/admin/api/pipeline/run", nil)
+	if got := dupScoreCalls.Load(); got != 0 {
+		t.Fatalf("recovered SAME_OCCURRENCE report must be deduped with 0 score calls, got %d", got)
+	}
+
+	_, diagBody := h.DoJSON(owner, http.MethodGet, "/admin/api/diagnostics", nil)
+	var diags []domain.MaterialDiagnostic
+	_ = json.Unmarshal(diagBody, &diags)
+	foundDeduped := false
+	for _, d := range diags {
+		if d.Material.Title == "故障恢复重复：星云编译器同次报道" {
+			for _, sel := range d.Selections {
+				if sel.Status == domain.SelectionStatusDeduped && !sel.Selected {
+					foundDeduped = true
+				}
+			}
+		}
+	}
+	if !foundDeduped {
+		t.Fatalf("expected second report to be cleanly marked deduped after event_group recovery")
+	}
+}
+
+
 
 
 

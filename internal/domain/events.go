@@ -160,10 +160,26 @@ type EventTimelineItem struct {
 	OccurredAt time.Time         `json:"occurred_at"`
 }
 
+// TimelineOrder controls the chronological direction of an 事件详情页 timeline.
+type TimelineOrder string
+
+const (
+	TimelineOrderDesc TimelineOrder = "desc" // 最新在前
+	TimelineOrderAsc  TimelineOrder = "asc"  // 最早在前
+)
+
+// ParseTimelineOrder parses a query parameter into a valid TimelineOrder (defaults to 最新在前).
+func ParseTimelineOrder(raw string) TimelineOrder {
+	if raw == "asc" || raw == "ASC" {
+		return TimelineOrderAsc
+	}
+	return TimelineOrderDesc
+}
+
 // EventDetail is the complete visibility-filtered model for an 事件详情页.
 type EventDetail struct {
 	Event      HotEvent            `json:"event"`
-	Order      string              `json:"order"` // "desc" (最新在前) or "asc" (最早在前)
+	Order      TimelineOrder       `json:"order"` // "desc" (最新在前) or "asc" (最早在前)
 	Selections []SelectedCard      `json:"selections"`
 	Timeline   []EventTimelineItem `json:"timeline"`
 }

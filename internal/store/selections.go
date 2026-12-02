@@ -97,15 +97,13 @@ LIMIT ?`
 			}
 			previewMap[eid] = previews
 
-			if !ownerView && seedID.Valid {
-				pubSeed, err := s.isMaterialPubliclyVisible(ctx, seedID.Int64)
+			if !ownerView {
+				safeTitle, _, err := s.sanitizeEventTextForGuest(ctx, eid, seedID, "", "", false)
 				if err != nil {
 					return nil, err
 				}
-				if !pubSeed {
-					if pubTitle, _, err := s.lookupPublicFallbackEventText(ctx, eid); err == nil && pubTitle != "" {
-						safeTitleMap[eid] = pubTitle
-					}
+				if safeTitle != "" {
+					safeTitleMap[eid] = safeTitle
 				}
 			}
 		}
@@ -129,15 +127,7 @@ JOIN materials m ON m.id = em.material_id
 JOIN sources src ON src.id = m.source_id
 WHERE em.event_id = ?`
 	if !ownerView {
-		query += `
-  AND EXISTS (
-    SELECT 1
-    FROM source_interests si
-    JOIN interests i ON i.id = si.interest_id
-    WHERE si.source_id = m.source_id
-      AND i.enabled = 1
-      AND i.visibility = 'public'
-  )`
+		query += ` AND ` + publicMaterialExistsSQL
 	}
 	query += `
 ORDER BY em.occurred_at DESC, m.id DESC
