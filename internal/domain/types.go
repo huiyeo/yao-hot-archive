@@ -1,0 +1,153 @@
+package domain
+
+import "time"
+
+// Visibility controls whether 访客 can see a 关注领域 and its exclusive 资料.
+type Visibility string
+
+const (
+	VisibilityPrivate Visibility = "private" // 私密（默认）
+	VisibilityPublic  Visibility = "public"  // 公开
+)
+
+// Valid reports whether v is a supported visibility value.
+func (v Visibility) Valid() bool {
+	return v == VisibilityPrivate || v == VisibilityPublic
+}
+
+// Label returns the domain glossary label in Chinese.
+func (v Visibility) Label() string {
+	if v == VisibilityPublic {
+		return "公开"
+	}
+	return "私密"
+}
+
+// SelectionMode controls how a 关注领域 promotes 资料 into 精选.
+type SelectionMode string
+
+const (
+	SelectionModePerItem    SelectionMode = "per_item"    // 逐条评分
+	SelectionModeHeatDriven SelectionMode = "heat_driven" // 热度驱动
+)
+
+// Valid reports whether m is a supported selection mode.
+func (m SelectionMode) Valid() bool {
+	return m == SelectionModePerItem || m == SelectionModeHeatDriven
+}
+
+// Label returns the domain glossary label in Chinese.
+func (m SelectionMode) Label() string {
+	if m == SelectionModeHeatDriven {
+		return "热度驱动"
+	}
+	return "逐条评分"
+}
+
+// SourceKind represents the ingestion method of a 信源.
+type SourceKind string
+
+const (
+	SourceKindRSS SourceKind = "rss"
+)
+
+// Valid reports whether k is a supported source kind.
+func (k SourceKind) Valid() bool {
+	return k == SourceKindRSS
+}
+
+// SourceTier represents 信源等级: 1 官方一手, 2 官方账号与准官方, 3 媒体与个人.
+type SourceTier int
+
+const (
+	SourceTierOfficial     SourceTier = 1
+	SourceTierSemiOfficial SourceTier = 2
+	SourceTierMedia        SourceTier = 3
+)
+
+// Valid reports whether t is within tiers 1..3.
+func (t SourceTier) Valid() bool {
+	return t >= SourceTierOfficial && t <= SourceTierMedia
+}
+
+// Label returns the domain glossary label in Chinese.
+func (t SourceTier) Label() string {
+	switch t {
+	case SourceTierOfficial:
+		return "一级·官方一手"
+	case SourceTierSemiOfficial:
+		return "二级·准官方"
+	default:
+		return "三级·媒体与个人"
+	}
+}
+
+// Interest represents a 关注领域.
+type Interest struct {
+	ID              int64         `json:"id"`
+	Name            string        `json:"name"`
+	Slug            string        `json:"slug"`
+	Visibility      Visibility    `json:"visibility"`
+	SelectionMode   SelectionMode `json:"selection_mode"`
+	SelectionPrompt string        `json:"selection_prompt"`
+	ThresholdTier1  int           `json:"threshold_tier1"`
+	ThresholdTier2  int           `json:"threshold_tier2"`
+	ThresholdTier3  int           `json:"threshold_tier3"`
+	Enabled         bool          `json:"enabled"`
+	CreatedAt       time.Time     `json:"created_at"`
+	UpdatedAt       time.Time     `json:"updated_at"`
+}
+
+// InterestSummary is a lightweight reference to a 关注领域 shown on 资料 cards.
+type InterestSummary struct {
+	ID         int64      `json:"id"`
+	Name       string     `json:"name"`
+	Slug       string     `json:"slug"`
+	Visibility Visibility `json:"visibility"`
+}
+
+// Source represents a 信源 mounted to one or more 关注领域.
+type Source struct {
+	ID          int64      `json:"id"`
+	Name        string     `json:"name"`
+	Kind        SourceKind `json:"kind"`
+	URL         string     `json:"url"`
+	Tier        SourceTier `json:"tier"`
+	Enabled     bool       `json:"enabled"`
+	InterestIDs []int64    `json:"interest_ids"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+}
+
+// Material represents a 资料 collected from a 信源.
+type Material struct {
+	ID                 int64             `json:"id"`
+	SourceID           int64             `json:"source_id"`
+	SourceName         string            `json:"source_name"`
+	SourceTier         SourceTier        `json:"source_tier"`
+	Title              string            `json:"title"`
+	URL                string            `json:"url"`
+	CanonicalURL       string            `json:"canonical_url"`
+	ContentFingerprint string            `json:"content_fingerprint"`
+	Body               string            `json:"body"`
+	PublishedAt        time.Time         `json:"published_at"`
+	CollectedAt        time.Time         `json:"collected_at"`
+	Interests          []InterestSummary `json:"interests"`
+}
+
+// PreviewItem represents a parsed 资料 returned by 信源试抓 without persistence.
+type PreviewItem struct {
+	Title        string    `json:"title"`
+	URL          string    `json:"url"`
+	CanonicalURL string    `json:"canonical_url"`
+	Body         string    `json:"body"`
+	PublishedAt  time.Time `json:"published_at"`
+}
+
+// CollectResult summarizes a single 信源采集 run.
+type CollectResult struct {
+	SourceID  int64 `json:"source_id"`
+	Fetched   int   `json:"fetched"`
+	Inserted  int   `json:"inserted"`
+	Duplicate int   `json:"duplicate"`
+}

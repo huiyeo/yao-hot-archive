@@ -1,0 +1,138 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/huiyeo/yao-hot/internal/clock"
+	"github.com/huiyeo/yao-hot/internal/domain"
+)
+
+// InsertMaterialIfNew persists a 资料 if neither canonical_url nor content_fingerprint exists.
+// It returns inserted=true when a new row was written, or inserted=false on duplicate.
+func (s *Store) InsertMaterialIfNew(ctx context.Context, m domain.Material) (bool, error) {
+	pubTS := m.PublishedAt.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
+	colTS := m.CollectedAt.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
+
+	res, err := s.db.ExecContext(ctx, `
+INSERT OR IGNORE INTO materials (
+	source_id, title, url, canonical_url, content_fingerprint, body, published_at, collected_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.SourceID, m.Title, m.URL, m.CanonicalURL, m.ContentFingerprint, m.Body, pubTS, colTS,
+	)
+	if err != nil {
+		return false, fmt.Errorf("insert material: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
+// ListMaterials returns collected 资料 ordered by published_at DESC.
+// Visibility isolation is enforced in SQL: when ownerView is false (访客),
+// only materials mounted to at least one enabled public 关注领域 are returned,
+// and only enabled public 关注领域 tags are attached to each material.
+func (s *Store) ListMaterials(ctx context.Context, ownerView bool, limit int) ([]domain.Material, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+
+	query := `
+SELECT m.id, m.source_id, src.name, src.tier,
+       m.title, m.url, m.canonical_url, m.content_fingerprint,
+       m.body, m.published_at, m.collected_at
+FROM materials m
+JOIN sources src ON src.id = m.source_id`
+	if !ownerView {
+		query += `
+WHERE EXISTS (
+	SELECT 1
+	FROM source_interests si
+	JOIN interests i ON i.id = si.interest_id
+	WHERE si.source_id = m.source_id
+	  AND i.enabled = 1
+	  AND i.visibility = 'public'
+)`
+	}
+	query += `
+ORDER BY m.published_at DESC, m.id DESC
+LIMIT ?`
+
+	rows, err := s.db.QueryContext(ctx, query, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list materials: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.Material{}
+	for rows.Next() {
+		var (
+			m       domain.Material
+			tierInt int
+			pubText string
+			colText string
+		)
+		if err := rows.Scan(
+			&m.ID, &m.SourceID, &m.SourceName, &tierInt,
+			&m.Title, &m.URL, &m.CanonicalURL, &m.ContentFingerprint,
+			&m.Body, &pubText, &colText,
+		); err != nil {
+			return nil, err
+		}
+		m.SourceTier = domain.SourceTier(tierInt)
+		m.PublishedAt = parseTimestamp(pubText)
+		m.CollectedAt = parseTimestamp(colText)
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	if len(out) == 0 {
+		return out, nil
+	}
+
+	interestMap, err := s.listInterestsBySource(ctx, ownerView)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].Interests = interestMap[out[i].SourceID]
+	}
+	return out, nil
+}
+
+func (s *Store) listInterestsBySource(ctx context.Context, ownerView bool) (map[int64][]domain.InterestSummary, error) {
+	query := `
+SELECT si.source_id, i.id, i.name, i.slug, i.visibility
+FROM source_interests si
+JOIN interests i ON i.id = si.interest_id`
+	if !ownerView {
+		query += ` WHERE i.enabled = 1 AND i.visibility = 'public'`
+	}
+	query += ` ORDER BY i.id ASC`
+
+	rows, err := s.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("list interests by source: %w", err)
+	}
+	defer rows.Close()
+
+	result := make(map[int64][]domain.InterestSummary)
+	for rows.Next() {
+		var (
+			sourceID int64
+			summary  domain.InterestSummary
+			visStr   string
+		)
+		if err := rows.Scan(&sourceID, &summary.ID, &summary.Name, &summary.Slug, &visStr); err != nil {
+			return nil, err
+		}
+		summary.Visibility = domain.Visibility(visStr)
+		result[sourceID] = append(result[sourceID], summary)
+	}
+	return result, rows.Err()
+}

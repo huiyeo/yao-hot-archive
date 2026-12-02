@@ -1,0 +1,169 @@
+{{define "content"}}
+<div style="display:flex;flex-direction:column;gap:16px;">
+  <div class="card">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
+      <h1 style="margin:0;font-size:18px;">关注领域</h1>
+      <span class="muted">新建默认私密 · 支持逐条评分 / 热度驱动</span>
+    </div>
+    <div class="grid-2">
+      <div>
+        {{if .Interests}}
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            {{range .Interests}}
+              <div style="padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--subtle);">
+                <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;">
+                  <strong>{{.Name}} <span class="muted mono">/{{.Slug}}</span></strong>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <span class="badge {{if eq .Visibility "public"}}badge-public{{else}}badge-private{{end}}">{{.Visibility.Label}}</span>
+                    <span class="badge badge-accent">{{.SelectionMode.Label}}</span>
+                    {{if not .Enabled}}<span class="badge">已停用</span>{{end}}
+                  </div>
+                </div>
+                <div class="muted mono" style="margin-top:6px;">
+                  门槛（一级/二级/三级）：{{.ThresholdTier1}} / {{.ThresholdTier2}} / {{.ThresholdTier3}}
+                </div>
+              </div>
+            {{end}}
+          </div>
+        {{else}}
+          <p class="muted">尚未创建关注领域。</p>
+        {{end}}
+      </div>
+      <div>
+        <form method="post" action="/admin/interests" style="padding:12px;border:1px solid var(--border);border-radius:12px;">
+          <strong style="display:block;margin-bottom:10px;font-size:14px;">新建关注领域</strong>
+          <div class="field"><label>名称</label><input class="input" name="name" required placeholder="如：AI" /></div>
+          <div class="field"><label>路径标识</label><input class="input" name="slug" required placeholder="如：ai" /></div>
+          <div class="field">
+            <label>可见性（默认私密）</label>
+            <select class="select" name="visibility">
+              <option value="private" selected>私密</option>
+              <option value="public">公开</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>精选方式</label>
+            <select class="select" name="selection_mode">
+              <option value="per_item" selected>逐条评分</option>
+              <option value="heat_driven">热度驱动</option>
+            </select>
+          </div>
+          <div class="field"><label>精选标准提示词</label><textarea class="textarea" name="selection_prompt" rows="2"></textarea></div>
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px;">
+            <div><label class="muted">一级门槛</label><input class="input" type="number" name="threshold_tier1" value="60" /></div>
+            <div><label class="muted">二级门槛</label><input class="input" type="number" name="threshold_tier2" value="65" /></div>
+            <div><label class="muted">三级门槛</label><input class="input" type="number" name="threshold_tier3" value="76" /></div>
+          </div>
+          <button class="btn btn-primary" type="submit">保存关注领域</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
+      <h2 style="margin:0;font-size:18px;">信源与 RSS 采集</h2>
+      <span class="muted">支持挂在多个关注领域 · 试抓预览不入库</span>
+    </div>
+    <div class="grid-2">
+      <div>
+        {{if .Sources}}
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            {{range .Sources}}
+              <div style="padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--subtle);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+                <div style="min-width:0;flex:1;">
+                  <strong>{{.Name}}</strong>
+                  <span class="badge">{{.Tier.Label}}</span>
+                  <div class="muted mono" style="margin-top:4px;overflow-wrap:anywhere;">{{.URL}}</div>
+                </div>
+                <form method="post" action="/admin/sources/{{.ID}}/collect" style="margin:0;">
+                  <button class="btn" type="submit">立即采集</button>
+                </form>
+              </div>
+            {{end}}
+          </div>
+        {{else}}
+          <p class="muted">尚未配置信源。</p>
+        {{end}}
+      </div>
+      <div>
+        <form id="source-create-form" style="padding:12px;border:1px solid var(--border);border-radius:12px;" onsubmit="createSource(event)">
+          <strong style="display:block;margin-bottom:10px;font-size:14px;">新增 RSS 信源</strong>
+          <div class="field"><label>信源名称</label><input id="src-name" class="input" required placeholder="如：OpenAI News" /></div>
+          <div class="field"><label>RSS 地址</label><input id="src-url" class="input" type="url" required placeholder="https://..." /></div>
+          <div class="field">
+            <label>信源等级</label>
+            <select id="src-tier" class="select">
+              <option value="1">一级·官方一手</option>
+              <option value="2">二级·官方账号与准官方</option>
+              <option value="3" selected>三级·媒体与个人</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>挂载关注领域（可多选）</label>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;">
+              {{range .Interests}}
+                <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;">
+                  <input type="checkbox" name="interest_ids" value="{{.ID}}" />
+                  <span>{{.Name}}</span>
+                </label>
+              {{end}}
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn" type="button" onclick="previewRSS()">试抓预览</button>
+            <button class="btn btn-primary" type="submit">保存信源</button>
+          </div>
+          <div id="preview-output" style="margin-top:10px;display:none;padding:10px;border-radius:10px;background:var(--subtle);font-size:12px;"></div>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+  async function previewRSS() {
+    var url = document.getElementById('src-url').value.trim();
+    var out = document.getElementById('preview-output');
+    if (!url) return;
+    out.style.display = 'block';
+    out.textContent = '正在试抓预览（不落库）…';
+    var res = await fetch('/admin/api/sources/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'rss', url: url })
+    });
+    var data = await res.json();
+    if (!res.ok) { out.textContent = '试抓失败：' + (data.error || res.status); return; }
+    out.textContent = '';
+    var heading = document.createElement('strong');
+    heading.textContent = '试抓结果（共 ' + data.length + ' 条，未入库）：';
+    out.appendChild(heading);
+    var list = document.createElement('ul');
+    list.style.margin = '6px 0 0';
+    list.style.paddingLeft = '16px';
+    data.slice(0, 5).forEach(function(item) {
+      var li = document.createElement('li');
+      li.textContent = item.title;
+      list.appendChild(li);
+    });
+    out.appendChild(list);
+  }
+  async function createSource(e) {
+    e.preventDefault();
+    var ids = Array.from(document.querySelectorAll('input[name="interest_ids"]:checked')).map(function(el) { return Number(el.value); });
+    var res = await fetch('/admin/api/sources', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: document.getElementById('src-name').value.trim(),
+        kind: 'rss',
+        url: document.getElementById('src-url').value.trim(),
+        tier: Number(document.getElementById('src-tier').value),
+        interest_ids: ids
+      })
+    });
+    if (res.ok) { window.location.reload(); }
+    else { var d = await res.json(); alert('保存失败：' + (d.error || res.status)); }
+  }
+</script>
+{{end}}

@@ -1,0 +1,77 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	_ "modernc.org/sqlite"
+)
+
+// Common store errors returned across public repository boundaries.
+var (
+	ErrNotFound = errors.New("record not found")
+	ErrConflict = errors.New("record already exists")
+)
+
+// Store manages the single SQLite WAL database for yao-hot.
+type Store struct {
+	db *sql.DB
+}
+
+// Open opens (or creates) a SQLite database at dbPath, enables WAL mode and foreign keys,
+// and applies all pending schema migrations.
+func Open(ctx context.Context, dbPath string) (*Store, error) {
+	if dbPath == "" {
+		return nil, errors.New("dbPath is required")
+	}
+	if dir := filepath.Dir(dbPath); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("create db directory: %w", err)
+		}
+	}
+
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	// Single-writer discipline per ADR-0004 avoids SQLITE_BUSY under concurrent requests.
+	db.SetMaxOpenConns(1)
+
+	pragmas := []string{
+		"PRAGMA journal_mode=WAL;",
+		"PRAGMA foreign_keys=ON;",
+		"PRAGMA busy_timeout=5000;",
+		"PRAGMA synchronous=NORMAL;",
+	}
+	for _, p := range pragmas {
+		if _, err := db.ExecContext(ctx, p); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("exec %s: %w", p, err)
+		}
+	}
+
+	if err := runMigrations(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	return &Store{db: db}, nil
+}
+
+// JournalMode returns the active SQLite journal_mode pragma.
+func (s *Store) JournalMode(ctx context.Context) (string, error) {
+	var mode string
+	if err := s.db.QueryRowContext(ctx, "PRAGMA journal_mode;").Scan(&mode); err != nil {
+		return "", fmt.Errorf("query journal_mode: %w", err)
+	}
+	return mode, nil
+}
+
+// Close closes the underlying SQLite connection.
+func (s *Store) Close() error {
+	return s.db.Close()
+}

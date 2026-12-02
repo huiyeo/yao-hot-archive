@@ -1,0 +1,18 @@
+{{define "content"}}
+<div style="max-width:420px;margin:40px auto;">
+  <div class="card">
+    <h1 style="margin:0 0 6px;font-size:20px;">站主登录</h1>
+    <p class="muted" style="margin:0 0 16px;">登录后可查看私密关注领域并管理信源与采集。</p>
+    {{if .Error}}
+      <div class="alert-err">{{.Error}}</div>
+    {{end}}
+    <form method="post" action="/admin/login">
+      <div class="field">
+        <label for="password">站主密码</label>
+        <input id="password" class="input" type="password" name="password" required autofocus />
+      </div>
+      <button class="btn btn-primary" type="submit" style="width:100%;">登录后台</button>
+    </form>
+  </div>
+</div>
+{{end}}

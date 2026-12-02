@@ -1,0 +1,48 @@
+{{define "content"}}
+<div style="display:flex;flex-direction:column;gap:16px;">
+  <div class="card" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+    <div>
+      <h1 style="margin:0;font-size:20px;">全部资料</h1>
+      <p class="muted" style="margin:4px 0 0;">
+        {{if .IsOwner}}站主视角：显示全部关注领域的已采集资料{{else}}访客视角：仅显示可见性为公开的关注领域资料{{end}}
+      </p>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;">
+      {{range .Interests}}
+        <span class="badge {{if eq .Visibility "public"}}badge-public{{else}}badge-private{{end}}">
+          {{.Name}}
+        </span>
+      {{end}}
+    </div>
+  </div>
+
+  {{if .Materials}}
+    <div class="grid-2">
+      {{range .Materials}}
+        <article class="card" style="display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+            {{range .Interests}}
+              <span class="badge {{if eq .Visibility "public"}}badge-public{{else}}badge-private{{end}}">{{.Name}}</span>
+            {{end}}
+            <span class="badge">{{.SourceTier.Label}}</span>
+          </div>
+          <h2 style="margin:0;font-size:16px;line-height:1.4;">
+            <a href="{{.URL}}" target="_blank" rel="noopener noreferrer" style="color:var(--ink);">{{.Title}}</a>
+          </h2>
+          {{if .Body}}
+            <p style="margin:0;font-size:13px;color:var(--secondary);">{{.Body}}</p>
+          {{end}}
+          <div class="muted" style="margin-top:auto;padding-top:8px;border-top:1px solid var(--border);display:flex;justify-content:space-between;gap:8px;">
+            <span>{{.SourceName}}</span>
+            <span class="mono">{{.PublishedAt.Format "2006-01-02 15:04"}}</span>
+          </div>
+        </article>
+      {{end}}
+    </div>
+  {{else}}
+    <div class="card">
+      <p class="muted" style="margin:0;">当前可见范围内暂无已采集资料。</p>
+    </div>
+  {{end}}
+</div>
+{{end}}

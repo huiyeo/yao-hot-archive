@@ -1,0 +1,151 @@
+{{define "layout"}}<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{.PageTitle}} · yao-hot</title>
+  <script>
+    (function () {
+      var saved = localStorage.getItem('yao_hot_theme');
+      if (saved === 'dark' || (!saved && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+        document.documentElement.classList.add('dark');
+      }
+    })();
+  </script>
+  <style>
+    :root {
+      --bg: #f1f3f6;
+      --surface: #ffffff;
+      --subtle: #f5f6f8;
+      --hover: #ebedf2;
+      --ink: #13161b;
+      --secondary: #48505e;
+      --muted: #727b8a;
+      --border: #e2e5ec;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --green: #15803d;
+      --green-soft: #f0fdf4;
+      --purple: #6d28d9;
+      --purple-soft: #f5f3ff;
+      --danger: #dc2626;
+      --danger-soft: #fef2f2;
+      /* ADR-0007 Pure CSS GPU Motion Tokens */
+      --ease-spring-sm: cubic-bezier(0.22, 1.32, 0.36, 1);
+      --ease-spring-md: cubic-bezier(0.22, 1.18, 0.36, 1);
+      --ease-spring-lg: cubic-bezier(0.22, 1.09, 0.36, 1);
+      --ease-out-fast: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    html.dark {
+      --bg: #0b0d11;
+      --surface: #151820;
+      --subtle: #1c202a;
+      --hover: #232836;
+      --ink: #f2f4f8;
+      --secondary: #b6becb;
+      --muted: #828b9c;
+      --border: #242936;
+      --accent: #60a5fa;
+      --accent-soft: rgba(59, 130, 246, 0.16);
+      --green: #4ade80;
+      --green-soft: rgba(34, 197, 94, 0.15);
+      --purple: #c084fc;
+      --purple-soft: rgba(168, 85, 247, 0.16);
+      --danger: #f87171;
+      --danger-soft: rgba(239, 68, 68, 0.16);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.55;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .container { max-width: 1120px; margin: 0 auto; padding: 16px 20px 48px; }
+    .topbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+      padding: 10px 16px; margin-bottom: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; color: var(--ink); }
+    .brand-mark {
+      width: 28px; height: 28px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center;
+      font-size: 12px; color: #fff; background: linear-gradient(135deg, #2563eb, #7c3aed);
+    }
+    .nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
+    .nav a, .nav button {
+      padding: 6px 12px; border-radius: 10px; border: 1px solid transparent; background: transparent;
+      color: var(--secondary); cursor: pointer; font-size: 13px; font-family: inherit;
+      transition: background-color 140ms ease, color 140ms ease;
+    }
+    .nav a:hover, .nav button:hover { background: var(--hover); color: var(--ink); text-decoration: none; }
+    .nav a.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 18px;
+    }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;
+      font-size: 12px; font-weight: 500; background: var(--subtle); color: var(--secondary); border: 1px solid var(--border);
+    }
+    .badge-public { background: var(--green-soft); color: var(--green); border-color: transparent; }
+    .badge-private { background: var(--purple-soft); color: var(--purple); border-color: transparent; }
+    .badge-accent { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 8px 14px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 500; cursor: pointer;
+      transition: transform 160ms var(--ease-spring-sm), background-color 120ms ease;
+    }
+    .btn:hover { background: var(--hover); }
+    .btn:active { transform: scale(0.97); }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-primary:hover { opacity: 0.92; background: var(--accent); }
+    .btn-danger { background: var(--danger-soft); border-color: transparent; color: var(--danger); }
+    .input, .select, .textarea {
+      width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--subtle); color: var(--ink); font-size: 13px; font-family: inherit;
+    }
+    .field { margin-bottom: 10px; }
+    .field label { display: block; font-size: 12px; color: var(--secondary); margin-bottom: 4px; font-weight: 500; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    .alert-err { padding: 10px 12px; border-radius: 10px; background: var(--danger-soft); color: var(--danger); font-size: 13px; margin-bottom: 12px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <a class="brand" href="/materials">
+        <span class="brand-mark">YH</span>
+        <span>yao-hot</span>
+      </a>
+      <nav class="nav">
+        <a href="/materials" class="{{if eq .ActiveNav "materials"}}active{{end}}">全部资料</a>
+        {{if .IsOwner}}
+          <a href="/admin" class="{{if eq .ActiveNav "admin"}}active{{end}}">站主后台</a>
+          <form method="post" action="/admin/logout" style="display:inline;margin:0;">
+            <button type="submit">退出登录</button>
+          </form>
+        {{else}}
+          <a href="/admin/login" class="{{if eq .ActiveNav "login"}}active{{end}}">站主登录</a>
+        {{end}}
+        <button type="button" onclick="toggleTheme()" title="切换深浅色">深浅色</button>
+      </nav>
+    </header>
+    {{template "content" .}}
+  </div>
+  <script>
+    function toggleTheme() {
+      var dark = document.documentElement.classList.toggle('dark');
+      localStorage.setItem('yao_hot_theme', dark ? 'dark' : 'light');
+    }
+  </script>
+</body>
+</html>{{end}}
