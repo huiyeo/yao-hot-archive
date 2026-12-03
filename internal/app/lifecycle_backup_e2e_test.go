@@ -832,39 +832,47 @@ func TestLifecycle_AdminJobsPageRunLogsAndScheduledCadence(t *testing.T) {
 	defer cancel()
 	h.App.StartScheduler(schedCtx, 25*time.Millisecond)
 
+	// Wait until scheduled expiry, body_cleanup, r2_backup, and digest runs are all recorded.
+	owner = h.LoginAsOwner()
+	expectedSched := []domain.JobType{domain.JobTypeExpiry, domain.JobTypeBodyCleanup, domain.JobTypeR2Backup, domain.JobTypeDigest}
 	deadline := time.Now().Add(3 * time.Second)
-	var schedOK bool
+	var (
+		schedOK    bool
+		schedTypes map[domain.JobType]bool
+		up         int
+	)
 	for time.Now().Before(deadline) {
 		r2Mu.Lock()
-		up := r2Uploaded
+		up = r2Uploaded
 		r2Mu.Unlock()
 		if up >= 1 {
-			schedOK = true
-			break
+			_, runs2Body := h.DoJSON(owner, http.MethodGet, "/admin/api/jobs/runs?limit=50", nil)
+			var runs2 struct {
+				Runs []domain.JobRunLog `json:"runs"`
+			}
+			_ = json.Unmarshal(runs2Body, &runs2)
+			schedTypes = map[domain.JobType]bool{}
+			for _, r := range runs2.Runs {
+				if r.TriggerMode == domain.JobTriggerScheduled && r.Status == domain.JobRunStatusSuccess {
+					schedTypes[r.JobType] = true
+				}
+			}
+			allFound := true
+			for _, jt := range expectedSched {
+				if !schedTypes[jt] {
+					allFound = false
+					break
+				}
+			}
+			if allFound {
+				schedOK = true
+				break
+			}
 		}
 		time.Sleep(30 * time.Millisecond)
 	}
 	cancel()
 	if !schedOK {
-		t.Fatalf("expected scheduler to run scheduled daily R2 backup on 2026-12-03 08:05")
-	}
-
-	// Verify scheduled runs for expiry, body_cleanup, r2_backup, and digest were recorded.
-	owner = h.LoginAsOwner()
-	_, runs2Body := h.DoJSON(owner, http.MethodGet, "/admin/api/jobs/runs?limit=50", nil)
-	var runs2 struct {
-		Runs []domain.JobRunLog `json:"runs"`
-	}
-	_ = json.Unmarshal(runs2Body, &runs2)
-	schedTypes := map[domain.JobType]bool{}
-	for _, r := range runs2.Runs {
-		if r.TriggerMode == domain.JobTriggerScheduled && r.Status == domain.JobRunStatusSuccess {
-			schedTypes[r.JobType] = true
-		}
-	}
-	for _, jt := range []domain.JobType{domain.JobTypeExpiry, domain.JobTypeBodyCleanup, domain.JobTypeR2Backup, domain.JobTypeDigest} {
-		if !schedTypes[jt] {
-			t.Fatalf("expected scheduled success run for %q after scheduler tick, got %v", jt, schedTypes)
-		}
+		t.Fatalf("expected scheduled success runs for %v after scheduler tick, got %v (r2Uploaded=%d)", expectedSched, schedTypes, up)
 	}
 }
