@@ -79,7 +79,7 @@ Caddy 留在宿主机，反代到 `127.0.0.1:8080`，并用 `health_uri /healthz
 sudo /opt/yao-hot/update.sh
 ```
 
-脚本把要使用的镜像写进 `/opt/yao-hot/.env`，拉取镜像、重建容器，并在 30 秒内轮询 `http://127.0.0.1:8080/healthz`。首次运行没有可回退的镜像，探测失败时直接退出并打印容器日志。
+脚本把要使用的镜像写进 `/opt/yao-hot/.env`，拉取镜像、重建容器，并在 30 秒内轮询 `http://127.0.0.1:8080/healthz`。拉取、启动或探测任一步失败都会走同一套回退：首次运行没有可回退的镜像时，脚本会停掉失败的容器再退出，不会把未通过探测的容器留在后台重试。
 
 容器内只有 `/yao-hot` 一个可执行文件，根文件系统只读，唯一的可写路径是挂载进容器的 `/var/lib/yao-hot`。
 
@@ -116,7 +116,7 @@ sudo VERSION=v1.0.1 /opt/yao-hot/update.sh
 sudo VERSION=v1.0.0 /opt/yao-hot/update.sh
 ```
 
-当前正在运行的镜像记录在两处：`/opt/yao-hot/.env` 里的 `YAO_HOT_IMAGE`，以及 `/var/lib/yao-hot/deployed-image`。脚本在健康探测失败时会自动按后者回退，回退完成后同样会探测健康并打印结果。
+当前正在运行的镜像记录在两处：`/opt/yao-hot/.env` 里的 `YAO_HOT_IMAGE`，以及 `/var/lib/yao-hot/deployed-image`。后者记录的是 `repo@sha256:...` 形式的镜像 digest，而不是 tag，因为 `:latest` 之类的 tag 会被重新构建覆盖，记 tag 无法把钱退到与当前不同的构建。脚本在拉取、启动或健康探测任一步失败时都会按记录回退，回退前先拉取该镜像，回退完成后同样探测健康并打印结果。
 
 ## 5. Cloudflare R2 备份恢复演练（ADR-0006）
 

@@ -435,6 +435,13 @@ func (p *Processor) processSelection(
 	if sel.ManualLocked {
 		return outcomeContinue
 	}
+	// 过期资料绝不再进入付费的评分与写作。这里是评分/写作调用的唯一出口，把复核放在
+	// 这一层，就不必依赖每个调用方各自记得复核：后台 pass 带进来的时钟可能已过期，
+	// 跨领域的待评分选择也可能在被标记为过期之后才轮到。
+	if mat.IsExpiredAt(p.clk.Now()) {
+		summary.ExpiredSkipped++
+		return outcomeContinue
+	}
 	// Per-interest event deduplication:
 	// If this material is a SAME_OCCURRENCE of an event that already has a 精选 in this 关注领域,
 	// keep it attached to the global 事件 without producing a duplicate 精选 (including resumed 'scored' items).

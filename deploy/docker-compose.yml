@@ -18,6 +18,8 @@ services:
       # 备份快照的临时文件落在数据卷上，根文件系统保持只读。
       TMPDIR: /var/lib/yao-hot
       # ADR-0003 的内存预算：堆上限交给运行时，整进程峰值交给 cgroup。
+      # mem_limit(700m) 是硬上限；mem_reservation(400m) 只是宿主机内存吃紧时的软保留位，
+      # 不主动限流，日常驻留的上限实际由这条 GOMEMLIMIT 约束，勿删。
       GOMEMLIMIT: 350MiB
     ports:
       - 127.0.0.1:8080:8080
