@@ -129,19 +129,21 @@ type EventTimelinePreview struct {
 
 // HotEvent represents one entry in the global 热点事件榜.
 type HotEvent struct {
-	ID                 int64     `json:"id"`
-	Title              string    `json:"title"`
-	Summary            string    `json:"summary"`
-	Heat               float64   `json:"heat"`
-	PreviousHeat6h     float64   `json:"previous_heat_6h"`
-	HeatDelta6h        float64   `json:"heat_delta_6h"`
-	Trend              HeatTrend `json:"trend"`
-	TrendLabel         string    `json:"trend_label,omitempty"`
-	UniqueSourceCount  int       `json:"unique_source_count"`
-	VisibleReportCount int       `json:"visible_report_count"`
-	FollowUpCount      int       `json:"follow_up_count"`
-	FirstSeenAt        time.Time `json:"first_seen_at"`
-	LastActivityAt     time.Time `json:"last_activity_at"`
+	ID                 int64      `json:"id"`
+	Title              string     `json:"title"`
+	Summary            string     `json:"summary"`
+	Heat               float64    `json:"heat"`
+	PreviousHeat6h     float64    `json:"previous_heat_6h"`
+	HeatDelta6h        float64    `json:"heat_delta_6h"`
+	Trend              HeatTrend  `json:"trend"`
+	TrendLabel         string     `json:"trend_label,omitempty"`
+	UniqueSourceCount  int        `json:"unique_source_count"`
+	VisibleReportCount int        `json:"visible_report_count"`
+	FollowUpCount      int        `json:"follow_up_count"`
+	QualifiedHot       bool       `json:"qualified_hot"`
+	QualifiedHotAt     *time.Time `json:"qualified_hot_at,omitempty"`
+	FirstSeenAt        time.Time  `json:"first_seen_at"`
+	LastActivityAt     time.Time  `json:"last_activity_at"`
 }
 
 // EventTimelineItem represents one associated 资料 on the 事件详情页 timeline.

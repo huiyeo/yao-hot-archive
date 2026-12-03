@@ -44,6 +44,9 @@
               <div style="min-width:0;flex:1;">
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   <a href="/events/{{$ev.ID}}" style="font-weight:600;font-size:13px;color:var(--ink);">{{$ev.Title}}</a>
+                  {{if $ev.QualifiedHot}}
+                    <span class="badge badge-accent">达标热门事件</span>
+                  {{end}}
                   {{if eq $ev.Trend "new"}}
                     <span class="badge badge-new">新</span>
                   {{else if eq $ev.Trend "rising"}}

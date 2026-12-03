@@ -85,6 +85,16 @@ type EventGroupDecision struct {
 	Reason        string
 }
 
+// EventMemberReviewDecision represents a validated batch membership review result for a 热度驱动 事件.
+type EventMemberReviewDecision struct {
+	EventTitle        string
+	EventSummary      string
+	KeepMaterialIDs   []int64
+	RemoveMaterialIDs []int64
+	RoundupMaterialIDs []int64
+	Reason            string
+}
+
 // Gateway encapsulates OpenAI-compatible model invocations, token billing,
 // monthly budget circuit-breaker enforcement, and structured JSON validation.
 type Gateway struct {
@@ -298,6 +308,119 @@ func (g *Gateway) ReviewEventGroup(ctx context.Context, mat domain.Material, can
 		dec.EventSummary = proposal.EventSummary
 	}
 	return dec, nil
+}
+
+// ReviewHeatEventMembers invokes the paid event_group model to verify member cohesion of a
+// 热度驱动 candidate 事件 after it reaches the 48-hour independent 信源 threshold, filtering
+// out mis-merged unrelated articles and multi-event roundups before qualification & scoring.
+func (g *Gateway) ReviewHeatEventMembers(
+	ctx context.Context,
+	anchorMaterialID, interestID int64,
+	eventTitle, eventSummary string,
+	members []EventMemberPromptItem,
+) (EventMemberReviewDecision, error) {
+	if len(members) == 0 {
+		return EventMemberReviewDecision{}, nil
+	}
+	msgs := buildHeatEventMemberReviewMessages(eventTitle, eventSummary, members)
+	var matPtr, intPtr *int64
+	if anchorMaterialID > 0 {
+		matPtr = &anchorMaterialID
+	}
+	if interestID > 0 {
+		intPtr = &interestID
+	}
+	raw, err := g.invokePaidChat(ctx, domain.ModelStepEventGroup, matPtr, intPtr, 1, 0.0, msgs)
+	if err != nil {
+		return EventMemberReviewDecision{}, err
+	}
+	return parseEventMemberReviewDecision(raw, members)
+}
+
+func parseEventMemberReviewDecision(raw string, members []EventMemberPromptItem) (EventMemberReviewDecision, error) {
+	var parsed struct {
+		EventTitle         string  `json:"event_title"`
+		EventSummary       string  `json:"event_summary"`
+		KeepMaterialIDs    []int64 `json:"keep_material_ids"`
+		RemoveMaterialIDs  []int64 `json:"remove_material_ids"`
+		RoundupMaterialIDs []int64 `json:"roundup_material_ids"`
+		Reason             string  `json:"reason"`
+	}
+	if err := unmarshalModelJSON(raw, &parsed); err != nil {
+		return EventMemberReviewDecision{}, fmt.Errorf("%w: member review json: %v", ErrInvalidModelOutput, err)
+	}
+
+	allowed := make(map[int64]struct{}, len(members))
+	for _, m := range members {
+		allowed[m.MaterialID] = struct{}{}
+	}
+
+	roundupSet := make(map[int64]struct{})
+	removeSet := make(map[int64]struct{})
+	keepSet := make(map[int64]struct{})
+
+	for _, id := range parsed.RoundupMaterialIDs {
+		if _, ok := allowed[id]; ok {
+			roundupSet[id] = struct{}{}
+		}
+	}
+	for _, id := range parsed.RemoveMaterialIDs {
+		if _, ok := allowed[id]; ok {
+			if _, isRoundup := roundupSet[id]; !isRoundup {
+				removeSet[id] = struct{}{}
+			}
+		}
+	}
+	for _, id := range parsed.KeepMaterialIDs {
+		if _, ok := allowed[id]; ok {
+			if _, isRoundup := roundupSet[id]; isRoundup {
+				continue
+			}
+			if _, isRemove := removeSet[id]; isRemove {
+				continue
+			}
+			keepSet[id] = struct{}{}
+		}
+	}
+
+	// Preserve deterministic member order; any member omitted from all 3 lists defaults to kept.
+	var keep, remove, roundup []int64
+	for _, m := range members {
+		id := m.MaterialID
+		if _, ok := roundupSet[id]; ok {
+			roundup = append(roundup, id)
+		} else if _, ok := removeSet[id]; ok {
+			remove = append(remove, id)
+		} else {
+			keep = append(keep, id)
+		}
+	}
+	// Never allow an event to become completely empty: retain the first member as anchor if all were removed.
+	if len(keep) == 0 && len(members) > 0 {
+		anchor := members[0].MaterialID
+		keep = []int64{anchor}
+		remove = filterOutID(remove, anchor)
+		roundup = filterOutID(roundup, anchor)
+	}
+
+	return EventMemberReviewDecision{
+		EventTitle:         strings.TrimSpace(parsed.EventTitle),
+		EventSummary:       strings.TrimSpace(parsed.EventSummary),
+		KeepMaterialIDs:    keep,
+		RemoveMaterialIDs:  remove,
+		RoundupMaterialIDs: roundup,
+		Reason:             strings.TrimSpace(parsed.Reason),
+	}, nil
+}
+
+func filterOutID(ids []int64, target int64) []int64 {
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id != target {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func parseEventGroupDecision(raw string, candidates []domain.EventCandidate) (EventGroupDecision, error) {

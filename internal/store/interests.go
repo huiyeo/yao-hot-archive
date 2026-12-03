@@ -20,16 +20,19 @@ func (s *Store) CreateInterest(ctx context.Context, in domain.Interest, now time
 	if in.SelectionMode == "" {
 		in.SelectionMode = domain.SelectionModePerItem
 	}
+	if in.HeatMinSources <= 0 {
+		in.HeatMinSources = domain.DefaultHeatMinSources
+	}
 	ts := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 	enabledInt := boolToInt(in.Enabled)
 
 	res, err := s.db.ExecContext(ctx, `
 INSERT INTO interests (
 	name, slug, visibility, selection_mode, selection_prompt,
-	threshold_tier1, threshold_tier2, threshold_tier3, enabled, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	threshold_tier1, threshold_tier2, threshold_tier3, heat_min_sources, enabled, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		in.Name, in.Slug, string(in.Visibility), string(in.SelectionMode), in.SelectionPrompt,
-		in.ThresholdTier1, in.ThresholdTier2, in.ThresholdTier3, enabledInt, ts, ts,
+		in.ThresholdTier1, in.ThresholdTier2, in.ThresholdTier3, in.HeatMinSources, enabledInt, ts, ts,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -49,7 +52,7 @@ INSERT INTO interests (
 
 const interestSelectColumns = `
 i.id, i.name, i.slug, i.visibility, i.selection_mode, i.selection_prompt,
-i.threshold_tier1, i.threshold_tier2, i.threshold_tier3, i.enabled, i.created_at, i.updated_at`
+i.threshold_tier1, i.threshold_tier2, i.threshold_tier3, i.heat_min_sources, i.enabled, i.created_at, i.updated_at`
 
 // ListInterests returns all 关注领域 (when onlyPublicEnabled is false) or only enabled public ones.
 func (s *Store) ListInterests(ctx context.Context, onlyPublicEnabled bool) ([]domain.Interest, error) {
@@ -80,14 +83,17 @@ FROM interests i`
 
 // UpdateInterest updates all mutable fields of a 关注领域.
 func (s *Store) UpdateInterest(ctx context.Context, in domain.Interest, now time.Time) (domain.Interest, error) {
+	if in.HeatMinSources <= 0 {
+		in.HeatMinSources = domain.DefaultHeatMinSources
+	}
 	ts := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 	res, err := s.db.ExecContext(ctx, `
 UPDATE interests
 SET name = ?, slug = ?, visibility = ?, selection_mode = ?, selection_prompt = ?,
-    threshold_tier1 = ?, threshold_tier2 = ?, threshold_tier3 = ?, enabled = ?, updated_at = ?
+    threshold_tier1 = ?, threshold_tier2 = ?, threshold_tier3 = ?, heat_min_sources = ?, enabled = ?, updated_at = ?
 WHERE id = ?`,
 		in.Name, in.Slug, string(in.Visibility), string(in.SelectionMode), in.SelectionPrompt,
-		in.ThresholdTier1, in.ThresholdTier2, in.ThresholdTier3, boolToInt(in.Enabled), ts, in.ID,
+		in.ThresholdTier1, in.ThresholdTier2, in.ThresholdTier3, in.HeatMinSources, boolToInt(in.Enabled), ts, in.ID,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -193,10 +199,13 @@ func scanInterest(row scannable) (domain.Interest, error) {
 	)
 	if err := row.Scan(
 		&it.ID, &it.Name, &it.Slug, &vis, &mode, &it.SelectionPrompt,
-		&it.ThresholdTier1, &it.ThresholdTier2, &it.ThresholdTier3,
+		&it.ThresholdTier1, &it.ThresholdTier2, &it.ThresholdTier3, &it.HeatMinSources,
 		&enabledInt, &createdText, &updatedText,
 	); err != nil {
 		return domain.Interest{}, err
+	}
+	if it.HeatMinSources <= 0 {
+		it.HeatMinSources = domain.DefaultHeatMinSources
 	}
 	it.Visibility = domain.Visibility(vis)
 	it.SelectionMode = domain.SelectionMode(mode)

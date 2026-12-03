@@ -51,12 +51,14 @@ type EventGroupingWrite struct {
 }
 
 type eventRow struct {
-	id          int64
-	title       string
-	summary     string
-	seedMatID   sql.NullInt64
-	firstSeenAt time.Time
-	lastActAt   time.Time
+	id             int64
+	title          string
+	summary        string
+	seedMatID      sql.NullInt64
+	qualifiedHot   bool
+	qualifiedHotAt *time.Time
+	firstSeenAt    time.Time
+	lastActAt      time.Time
 }
 
 // GetMaterialEventGrouping loads the persisted event grouping outcome for one 资料.
@@ -380,7 +382,7 @@ func (s *Store) ListHotEvents(ctx context.Context, ownerView bool, now time.Time
 	cutoffTS := windowCutoff.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 
 	query := `
-SELECT e.id, e.title, e.summary, e.seed_material_id, e.first_seen_at, e.last_activity_at
+SELECT e.id, e.title, e.summary, e.seed_material_id, e.qualified_hot, e.qualified_hot_at, e.first_seen_at, e.last_activity_at
 FROM events e
 WHERE e.last_activity_at >= ?`
 	if !ownerView {
@@ -397,12 +399,20 @@ WHERE e.last_activity_at >= ?`
 	var candidates []eventRow
 	for rows.Next() {
 		var (
-			r       eventRow
-			firstTS string
-			lastTS  string
+			r        eventRow
+			qualInt  int
+			qualTS   string
+			firstTS  string
+			lastTS   string
 		)
-		if err := rows.Scan(&r.id, &r.title, &r.summary, &r.seedMatID, &firstTS, &lastTS); err != nil {
+		if err := rows.Scan(&r.id, &r.title, &r.summary, &r.seedMatID, &qualInt, &qualTS, &firstTS, &lastTS); err != nil {
 			return nil, err
+		}
+		r.qualifiedHot = qualInt != 0
+		if qualTS != "" {
+			if t := parseTimestamp(qualTS); !t.IsZero() {
+				r.qualifiedHotAt = &t
+			}
 		}
 		r.firstSeenAt = parseTimestamp(firstTS)
 		r.lastActAt = parseTimestamp(lastTS)
@@ -448,7 +458,7 @@ func (s *Store) GetEventDetail(ctx context.Context, eventID int64, ownerView boo
 	}
 
 	query := `
-SELECT e.id, e.title, e.summary, e.seed_material_id, e.first_seen_at, e.last_activity_at
+SELECT e.id, e.title, e.summary, e.seed_material_id, e.qualified_hot, e.qualified_hot_at, e.first_seen_at, e.last_activity_at
 FROM events e
 WHERE e.id = ?`
 	if !ownerView {
@@ -457,15 +467,23 @@ WHERE e.id = ?`
 
 	var (
 		row     eventRow
+		qualInt int
+		qualTS  string
 		firstTS string
 		lastTS  string
 	)
-	err := s.db.QueryRowContext(ctx, query, eventID).Scan(&row.id, &row.title, &row.summary, &row.seedMatID, &firstTS, &lastTS)
+	err := s.db.QueryRowContext(ctx, query, eventID).Scan(&row.id, &row.title, &row.summary, &row.seedMatID, &qualInt, &qualTS, &firstTS, &lastTS)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.EventDetail{}, ErrNotFound
 	}
 	if err != nil {
 		return domain.EventDetail{}, fmt.Errorf("get event %d: %w", eventID, err)
+	}
+	row.qualifiedHot = qualInt != 0
+	if qualTS != "" {
+		if t := parseTimestamp(qualTS); !t.IsZero() {
+			row.qualifiedHotAt = &t
+		}
 	}
 	row.firstSeenAt = parseTimestamp(firstTS)
 	row.lastActAt = parseTimestamp(lastTS)
@@ -541,6 +559,17 @@ func (s *Store) buildHotEvent(ctx context.Context, row eventRow, ownerView bool,
 		return domain.HotEvent{}, err
 	}
 
+	qualifiedHot := row.qualifiedHot
+	qualifiedHotAt := row.qualifiedHotAt
+	if !ownerView && qualifiedHot {
+		pubQual, pubAt, err := s.lookupPublicHeatQualification(ctx, row.id)
+		if err != nil {
+			return domain.HotEvent{}, err
+		}
+		qualifiedHot = pubQual
+		qualifiedHotAt = pubAt
+	}
+
 	return domain.HotEvent{
 		ID:                 row.id,
 		Title:              title,
@@ -553,6 +582,8 @@ func (s *Store) buildHotEvent(ctx context.Context, row eventRow, ownerView bool,
 		UniqueSourceCount:  uniqueSources,
 		VisibleReportCount: visibleReports,
 		FollowUpCount:      followUps,
+		QualifiedHot:       qualifiedHot,
+		QualifiedHotAt:     qualifiedHotAt,
 		FirstSeenAt:        firstSeenAt,
 		LastActivityAt:     lastActAt,
 	}, nil

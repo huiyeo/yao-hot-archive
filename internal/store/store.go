@@ -43,9 +43,9 @@ func Open(ctx context.Context, dbPath string, now time.Time) (*Store, error) {
 	db.SetMaxOpenConns(1)
 
 	pragmas := []string{
+		"PRAGMA busy_timeout=5000;",
 		"PRAGMA journal_mode=WAL;",
 		"PRAGMA foreign_keys=ON;",
-		"PRAGMA busy_timeout=5000;",
 		"PRAGMA synchronous=NORMAL;",
 	}
 	for _, p := range pragmas {

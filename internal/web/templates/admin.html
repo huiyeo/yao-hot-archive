@@ -129,6 +129,7 @@
                 </div>
                 <div class="muted mono" style="margin-top:6px;">
                   门槛（一级/二级/三级）：{{.ThresholdTier1}} / {{.ThresholdTier2}} / {{.ThresholdTier3}}
+                  {{if eq .SelectionMode "heat_driven"}} · 热度驱动独立信源下限（48h）：{{.HeatMinSources}} 家{{end}}
                 </div>
                 {{if .SelectionPrompt}}
                   <div class="muted" style="margin-top:4px;">精选标准：{{.SelectionPrompt}}</div>
@@ -164,6 +165,7 @@
                       <div><label class="muted">二级门槛</label><input class="input" type="number" name="threshold_tier2" value="{{.ThresholdTier2}}" /></div>
                       <div><label class="muted">三级门槛</label><input class="input" type="number" name="threshold_tier3" value="{{.ThresholdTier3}}" /></div>
                     </div>
+                    <div class="field"><label>热度驱动独立信源下限（48 小时去重信源数，默认 3）</label><input class="input" type="number" min="1" max="100" name="heat_min_sources" value="{{.HeatMinSources}}" /></div>
                     <div class="field">
                       <label style="display:inline-flex;align-items:center;gap:6px;">
                         <input type="checkbox" name="enabled" {{if .Enabled}}checked{{end}} />
@@ -205,6 +207,7 @@
             <div><label class="muted">二级门槛</label><input class="input" type="number" name="threshold_tier2" value="65" /></div>
             <div><label class="muted">三级门槛</label><input class="input" type="number" name="threshold_tier3" value="76" /></div>
           </div>
+          <div class="field"><label>热度驱动独立信源下限（48 小时去重信源数，默认 3）</label><input class="input" type="number" min="1" max="100" name="heat_min_sources" value="3" /></div>
           <button class="btn btn-primary" type="submit">保存关注领域</button>
         </form>
       </div>
@@ -443,6 +446,7 @@
       threshold_tier1: Number(fd.get('threshold_tier1') || 60),
       threshold_tier2: Number(fd.get('threshold_tier2') || 65),
       threshold_tier3: Number(fd.get('threshold_tier3') || 76),
+      heat_min_sources: Number(fd.get('heat_min_sources') || 3),
       enabled: typeof enabledOverride === 'boolean' ? enabledOverride : form.querySelector('input[name="enabled"]').checked
     };
   }

@@ -309,6 +309,40 @@ CREATE INDEX IF NOT EXISTS idx_event_heat_snapshots_time
 	ON event_heat_snapshots(recorded_at DESC);
 `,
 	},
+	{
+		version: 5,
+		name:    "heat_driven_selection_and_cross_domain",
+		sql: `
+ALTER TABLE interests ADD COLUMN heat_min_sources INTEGER NOT NULL DEFAULT 3;
+
+ALTER TABLE events ADD COLUMN qualified_hot INTEGER NOT NULL DEFAULT 0 CHECK (qualified_hot IN (0, 1));
+ALTER TABLE events ADD COLUMN qualified_hot_at TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_events_qualified_hot ON events(qualified_hot, last_activity_at DESC);
+
+CREATE TABLE IF NOT EXISTS event_heat_qualifications (
+	event_id                   INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+	interest_id                INTEGER NOT NULL REFERENCES interests(id) ON DELETE CASCADE,
+	representative_material_id INTEGER NOT NULL REFERENCES materials(id) ON DELETE CASCADE,
+	unique_source_count        INTEGER NOT NULL DEFAULT 0,
+	qualified_at               TEXT    NOT NULL,
+	cross_domain_checked       INTEGER NOT NULL DEFAULT 0 CHECK (cross_domain_checked IN (0, 1)),
+	cross_domain_checked_at    TEXT    NOT NULL DEFAULT '',
+	updated_at                 TEXT    NOT NULL,
+	PRIMARY KEY (event_id, interest_id)
+);
+CREATE INDEX IF NOT EXISTS idx_event_heat_qual_interest
+	ON event_heat_qualifications(interest_id, qualified_at DESC);
+
+CREATE TABLE IF NOT EXISTS event_cross_domain_checks (
+	event_id           INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+	target_interest_id INTEGER NOT NULL REFERENCES interests(id) ON DELETE CASCADE,
+	source_material_id INTEGER REFERENCES materials(id) ON DELETE SET NULL,
+	verdict            TEXT    NOT NULL CHECK (verdict IN ('PASS', 'BLOCK', 'UNKNOWN', 'SKIPPED')),
+	checked_at         TEXT    NOT NULL,
+	PRIMARY KEY (event_id, target_interest_id)
+);
+`,
+	},
 }
 
 func runMigrations(ctx context.Context, db *sql.DB, now time.Time) error {

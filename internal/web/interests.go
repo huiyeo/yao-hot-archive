@@ -18,6 +18,7 @@ type interestPayload struct {
 	ThresholdTier1  *int                 `json:"threshold_tier1"`
 	ThresholdTier2  *int                 `json:"threshold_tier2"`
 	ThresholdTier3  *int                 `json:"threshold_tier3"`
+	HeatMinSources  *int                 `json:"heat_min_sources"`
 	Enabled         *bool                `json:"enabled"`
 }
 
@@ -61,6 +62,14 @@ func normalizeInterestPayload(p interestPayload) (domain.Interest, error) {
 		}
 	}
 
+	heatMin := domain.DefaultHeatMinSources
+	if p.HeatMinSources != nil {
+		heatMin = *p.HeatMinSources
+	}
+	if heatMin < 1 || heatMin > 100 {
+		return domain.Interest{}, errors.New("heat_min_sources must be between 1 and 100")
+	}
+
 	enabled := true
 	if p.Enabled != nil {
 		enabled = *p.Enabled
@@ -74,6 +83,7 @@ func normalizeInterestPayload(p interestPayload) (domain.Interest, error) {
 		ThresholdTier1:  t1,
 		ThresholdTier2:  t2,
 		ThresholdTier3:  t3,
+		HeatMinSources:  heatMin,
 		Enabled:         enabled,
 	}, nil
 }
@@ -131,6 +141,7 @@ func (s *Server) handleCreateInterestForm(w http.ResponseWriter, r *http.Request
 		ThresholdTier1:  parseOptInt("threshold_tier1"),
 		ThresholdTier2:  parseOptInt("threshold_tier2"),
 		ThresholdTier3:  parseOptInt("threshold_tier3"),
+		HeatMinSources:  parseOptInt("heat_min_sources"),
 	}
 	in, err := normalizeInterestPayload(p)
 	if err != nil {

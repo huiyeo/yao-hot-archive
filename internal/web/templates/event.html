@@ -7,6 +7,9 @@
           <a class="pill" href="/">← 返回看板</a>
           <span class="badge badge-score mono">热度 {{printf "%.2f" .Detail.Event.Heat}}</span>
           <span class="badge mono">{{.Detail.Event.UniqueSourceCount}} 家独立信源（48h）</span>
+          {{if .Detail.Event.QualifiedHot}}
+            <span class="badge badge-accent">达标热门事件</span>
+          {{end}}
           {{if eq .Detail.Event.Trend "new"}}
             <span class="badge badge-new">新</span>
           {{else if eq .Detail.Event.Trend "rising"}}

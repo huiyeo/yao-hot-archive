@@ -288,13 +288,16 @@ type MaterialDiagnostic struct {
 
 // PipelineRunSummary summarizes a manual or scheduled run of the selection & event pipeline.
 type PipelineRunSummary struct {
-	ProcessedMaterials int  `json:"processed_materials"`
-	Prescreened        int  `json:"prescreened"`
-	GroupedEvents      int  `json:"grouped_events"`
-	Roundups           int  `json:"roundups"`
-	Deduped            int  `json:"deduped"`
-	Scored             int  `json:"scored"`
-	Selected           int  `json:"selected"`
-	Rejected           int  `json:"rejected"`
-	BudgetTripped      bool `json:"budget_tripped"`
+	ProcessedMaterials     int  `json:"processed_materials"`
+	Prescreened            int  `json:"prescreened"`
+	GroupedEvents          int  `json:"grouped_events"`
+	Roundups               int  `json:"roundups"`
+	Deduped                int  `json:"deduped"`
+	Scored                 int  `json:"scored"`
+	Selected               int  `json:"selected"`
+	Rejected               int  `json:"rejected"`
+	HeatGrouped            int  `json:"heat_grouped,omitempty"`
+	HeatQualifiedEvents    int  `json:"heat_qualified_events,omitempty"`
+	CrossDomainPrescreened int  `json:"cross_domain_prescreened,omitempty"`
+	BudgetTripped          bool `json:"budget_tripped"`
 }

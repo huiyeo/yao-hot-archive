@@ -133,6 +133,9 @@ type SourceConfig struct {
 	ItemURLTemplate string `json:"item_url_template,omitempty"`
 }
 
+// DefaultHeatMinSources is the default 48-hour independent 信源 minimum for 热度驱动 关注领域 (ADR-0005).
+const DefaultHeatMinSources = 3
+
 // Interest represents a 关注领域.
 type Interest struct {
 	ID              int64         `json:"id"`
@@ -144,6 +147,7 @@ type Interest struct {
 	ThresholdTier1  int           `json:"threshold_tier1"`
 	ThresholdTier2  int           `json:"threshold_tier2"`
 	ThresholdTier3  int           `json:"threshold_tier3"`
+	HeatMinSources  int           `json:"heat_min_sources"`
 	Enabled         bool          `json:"enabled"`
 	CreatedAt       time.Time     `json:"created_at"`
 	UpdatedAt       time.Time     `json:"updated_at"`

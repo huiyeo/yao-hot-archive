@@ -6,6 +6,9 @@
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <h1 style="margin:0;font-size:22px;">{{.Interest.Name}}</h1>
           <span class="badge badge-accent">{{.Interest.SelectionMode.Label}}</span>
+          {{if eq .Interest.SelectionMode "heat_driven"}}
+            <span class="badge mono">48h ≥ {{.Interest.HeatMinSources}} 家独立信源</span>
+          {{end}}
           {{if .IsOwner}}
             <span class="badge {{if eq .Interest.Visibility "public"}}badge-public{{else}}badge-private{{end}}">{{.Interest.Visibility.Label}}</span>
           {{end}}

@@ -19,12 +19,20 @@ type Processor struct {
 	gateway *llm.Gateway
 	clk     clock.Clock
 
-	runMu    sync.Mutex
-	notifyCh chan struct{}
+	runMu         sync.Mutex
+	freeGroupMu   sync.Mutex
+	materialMu    sync.Mutex
+	materialLocks map[int64]*materialLockEntry
+	notifyCh      chan struct{}
 
 	lifecycleMu sync.Mutex
 	cancel      context.CancelFunc
 	wg          sync.WaitGroup
+}
+
+type materialLockEntry struct {
+	mu   sync.Mutex
+	refs int
 }
 
 // NewProcessor creates a per-item selection pipeline processor.
@@ -33,10 +41,11 @@ func NewProcessor(st *store.Store, gw *llm.Gateway, clk clock.Clock) *Processor 
 		clk = clock.RealClock{}
 	}
 	return &Processor{
-		store:    st,
-		gateway:  gw,
-		clk:      clk,
-		notifyCh: make(chan struct{}, 1),
+		store:         st,
+		gateway:       gw,
+		clk:           clk,
+		materialLocks: make(map[int64]*materialLockEntry),
+		notifyCh:      make(chan struct{}, 1),
 	}
 }
 
@@ -101,13 +110,20 @@ const (
 	outcomeBudgetTripped
 )
 
-// ProcessPending synchronously drains all pending per-item materials in bounded batches until the queue
-// is empty, a required model step is not configured, or the monthly budget circuit breaker trips.
+// ProcessPending synchronously drains free heat-driven grouping, per-item selections,
+// heat-driven threshold qualifications, and cross-domain discovery in bounded batches.
+// Zero-cost heat-driven grouping always runs even when 预算熔断 is active; all paid model
+// stages stop immediately when the monthly budget circuit breaker is tripped.
 func (p *Processor) ProcessPending(ctx context.Context) (domain.PipelineRunSummary, error) {
 	p.runMu.Lock()
 	defer p.runMu.Unlock()
 
 	var summary domain.PipelineRunSummary
+
+	// Phase 0: Zero-cost free vector/lexical grouping for ungrouped 热度驱动 资料 (always runs, even during 预算熔断).
+	if err := p.groupPendingHeatDrivenMaterialsFree(ctx, &summary); err != nil {
+		return summary, err
+	}
 
 	budget, err := p.store.GetBudgetStatus(ctx, p.clk.Now())
 	if err != nil {
@@ -125,7 +141,7 @@ func (p *Processor) ProcessPending(ctx context.Context) (domain.PipelineRunSumma
 			return summary, err
 		}
 		if len(pending) == 0 {
-			return summary, nil
+			break
 		}
 
 		for _, item := range pending {
@@ -149,9 +165,38 @@ func (p *Processor) ProcessPending(ctx context.Context) (domain.PipelineRunSumma
 		}
 
 		if len(pending) < pendingBatchSize {
-			return summary, nil
+			break
 		}
 	}
+
+	// Re-sweep ungrouped heat_driven materials whose shared per_item prescreens all blocked/unknown.
+	if err := p.groupPendingHeatDrivenMaterialsFree(ctx, &summary); err != nil {
+		return summary, err
+	}
+
+	// Phase 2: Evaluate 热度驱动 events reaching 48h independent 信源 threshold -> member review -> 代表资料 -> blind score & write -> cross-domain prescreen.
+	outcome, err := p.processHeatDrivenEvents(ctx, &summary)
+	if err != nil {
+		return summary, err
+	}
+	switch outcome {
+	case outcomeBudgetTripped:
+		summary.BudgetTripped = true
+		return summary, nil
+	case outcomeStopBatch:
+		return summary, nil
+	}
+
+	// Phase 3: Resume any pending/scored cross-domain 逐条评分 selections interrupted by 预算熔断 or transient errors.
+	outcome, err = p.processPendingCrossDomainSelections(ctx, &summary)
+	if err != nil {
+		return summary, err
+	}
+	if outcome == outcomeBudgetTripped {
+		summary.BudgetTripped = true
+	}
+
+	return summary, nil
 }
 
 func (p *Processor) processMaterial(ctx context.Context, item store.PendingMaterial, summary *domain.PipelineRunSummary) (stepOutcome, error) {

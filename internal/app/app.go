@@ -66,7 +66,7 @@ func New(cfg Config) (*App, error) {
 		MaxConcurrency:      cfg.MaxFetchConcurrency,
 		JinaReaderBaseURL:   cfg.JinaReaderBaseURL,
 		JinaAPIKey:          cfg.JinaAPIKey,
-		OnMaterialPersisted: proc.EmbedMaterial,
+		OnMaterialPersisted: proc.OnMaterialPersisted,
 		OnBatchInserted:     proc.Trigger,
 	})
 	scheduler := ingest.NewScheduler(st, collector, cfg.Clock, proc.Trigger)
