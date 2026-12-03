@@ -70,7 +70,7 @@ func New(cfg Config) (*App, error) {
 		OnBatchInserted:     proc.Trigger,
 	})
 	scheduler := ingest.NewScheduler(st, collector, cfg.Clock, proc.Trigger)
-	webServer, err := web.NewServer(st, authMgr, collector, proc, cfg.Clock)
+	webServer, err := web.NewServer(st, authMgr, collector, proc, gateway, cfg.Clock)
 	if err != nil {
 		proc.Stop()
 		_ = st.Close()

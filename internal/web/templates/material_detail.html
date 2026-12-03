@@ -1,0 +1,156 @@
+{{define "content"}}
+<div class="board-stage">
+  <section class="card focus-banner">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+        <a class="pill" href="/">← 返回看板</a>
+        <a class="pill" href="/materials">全部资料</a>
+        <span class="badge">{{.Detail.Material.SourceName}}</span>
+        <span class="badge">{{.Detail.Material.SourceTier.Label}}</span>
+        {{range .Detail.Material.Interests}}
+          <a class="badge {{if eq .Visibility "public"}}badge-public{{else}}badge-private{{end}}" href="/interests/{{.Slug}}">{{.Name}}</a>
+        {{end}}
+      </div>
+      <span class="muted mono">发布时间：{{.Detail.Material.PublishedAt.Format "2006-01-02 15:04"}}</span>
+    </div>
+
+    <h1 style="margin:0;font-size:22px;line-height:1.4;">{{.Detail.DisplayTitle}}</h1>
+    {{if ne .Detail.DisplayTitle .Detail.Material.Title}}
+      <p class="muted" style="margin:6px 0 0;font-size:13px;">原标题：{{.Detail.Material.Title}}</p>
+    {{end}}
+
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:12px;">
+      {{if .Detail.Material.URL}}
+        <a class="btn btn-primary btn-sm" href="{{.Detail.Material.URL}}" target="_blank" rel="noopener noreferrer">阅读原文 ↗</a>
+      {{end}}
+      {{if .Detail.Event}}
+        <a class="btn btn-sm" href="/events/{{.Detail.Event.EventID}}">
+          所属事件：{{.Detail.Event.Title}}
+          {{if .Detail.Event.QualifiedHot}}（达标热门事件）{{end}}
+          →
+        </a>
+      {{end}}
+    </div>
+  </section>
+
+  {{if .Detail.Selections}}
+    <section class="card">
+      <div class="column-head" style="margin-bottom:12px;">
+        <h2 style="margin:0;font-size:17px;">精选摘要与入选理由</h2>
+        <span class="badge mono">入选 {{len .Detail.Selections}} 个关注领域</span>
+      </div>
+      <div class="selection-list">
+        {{range .Detail.Selections}}
+          <article class="selection-card">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                <a class="badge badge-accent" href="/interests/{{.InterestSlug}}">{{.InterestName}}</a>
+                {{if $.IsOwner}}
+                  <span class="badge {{if eq .InterestVis "public"}}badge-public{{else}}badge-private{{end}}">{{.InterestVis.Label}}</span>
+                {{end}}
+                <span class="badge badge-score mono">均分 {{printf "%.1f" .AverageScore}}</span>
+              </div>
+              <span class="muted mono">{{.SelectedAt.Format "2006-01-02 15:04"}}</span>
+            </div>
+            {{if .ZhTitle}}
+              <h3 class="selection-title">{{.ZhTitle}}</h3>
+            {{end}}
+            {{if .ZhSummary}}
+              <p class="selection-summary">{{.ZhSummary}}</p>
+            {{end}}
+            {{if .SelectionReason}}
+              <div class="reason-box"><strong>入选理由：</strong>{{.SelectionReason}}</div>
+            {{end}}
+          </article>
+        {{end}}
+      </div>
+    </section>
+  {{end}}
+
+  <section class="card">
+    <div class="column-head" style="margin-bottom:12px;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <h2 style="margin:0;font-size:17px;">按需全文中文翻译</h2>
+        {{if .Detail.Translation}}
+          <span class="badge badge-public">已缓存</span>
+        {{end}}
+      </div>
+      {{if .CanTranslate}}
+        {{if not .Detail.Translation}}
+          <button type="button" id="translate-btn" class="btn btn-primary btn-sm" onclick="requestMaterialTranslation({{.Detail.Material.ID}}, this)">
+            查看全文翻译
+          </button>
+        {{end}}
+      {{else}}
+        <span class="muted">仅精选或达标热门事件的资料支持按需全文翻译</span>
+      {{end}}
+    </div>
+
+    <div id="translation-error" class="alert-err" style="display:none;"></div>
+    <div id="translation-box">
+      {{if .Detail.Translation}}
+        <div style="white-space:pre-wrap;font-size:14px;line-height:1.75;color:var(--ink);">{{.Detail.Translation.TranslatedBody}}</div>
+        <p class="muted mono" style="margin:10px 0 0;">翻译模型：{{.Detail.Translation.Model}} · 缓存时间：{{.Detail.Translation.TranslatedAt.Format "2006-01-02 15:04"}}</p>
+      {{else if .CanTranslate}}
+        <p class="muted" style="margin:0;">外文精选或达标热门事件资料默认不提前翻译正文；点击“查看全文翻译”将按需翻译并持久缓存。</p>
+      {{else}}
+        <p class="muted" style="margin:0;">当前资料未入选精选且不属于达标热门事件，不提供按需全文翻译。</p>
+      {{end}}
+    </div>
+  </section>
+
+  {{if .Detail.Material.Body}}
+    <section class="card">
+      <div class="column-head" style="margin-bottom:12px;">
+        <h2 style="margin:0;font-size:17px;">资料原文正文</h2>
+        {{if .Detail.Material.URL}}
+          <a class="muted" href="{{.Detail.Material.URL}}" target="_blank" rel="noopener noreferrer">查看原始出处 ↗</a>
+        {{end}}
+      </div>
+      <div style="white-space:pre-wrap;font-size:14px;line-height:1.75;color:var(--secondary);">{{.Detail.Material.Body}}</div>
+    </section>
+  {{end}}
+</div>
+
+<script>
+  async function requestMaterialTranslation(materialId, btn) {
+    var errEl = document.getElementById('translation-error');
+    var boxEl = document.getElementById('translation-box');
+    errEl.style.display = 'none';
+    errEl.textContent = '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '翻译中…';
+    }
+    try {
+      var res = await fetch('/api/materials/' + materialId + '/translate', { method: 'POST' });
+      var data = await res.json();
+      if (!res.ok) {
+        errEl.textContent = data.error || ('翻译失败（HTTP ' + res.status + '）');
+        errEl.style.display = 'block';
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '查看全文翻译';
+        }
+        return;
+      }
+      boxEl.innerHTML = '';
+      var bodyDiv = document.createElement('div');
+      bodyDiv.style.whiteSpace = 'pre-wrap';
+      bodyDiv.style.fontSize = '14px';
+      bodyDiv.style.lineHeight = '1.75';
+      bodyDiv.style.color = 'var(--ink)';
+      bodyDiv.textContent = data.translated_body || '';
+      boxEl.appendChild(bodyDiv);
+      if (btn) { btn.style.display = 'none'; }
+    } catch (e) {
+      errEl.textContent = '请求失败，请稍后重试';
+      errEl.style.display = 'block';
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '查看全文翻译';
+      }
+    }
+  }
+</script>
+{{end}}

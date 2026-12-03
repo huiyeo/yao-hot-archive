@@ -37,6 +37,9 @@ INSERT OR IGNORE INTO materials (
 	if err != nil {
 		return 0, false, fmt.Errorf("material last insert id: %w", err)
 	}
+	if err := s.SyncMaterialFTS(ctx, id); err != nil {
+		return 0, false, fmt.Errorf("sync material %d fts: %w", id, err)
+	}
 	return id, true, nil
 }
 

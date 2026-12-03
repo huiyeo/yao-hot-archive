@@ -61,7 +61,12 @@ func Open(ctx context.Context, dbPath string, now time.Time) (*Store, error) {
 		return nil, err
 	}
 
-	return &Store{db: db}, nil
+	st := &Store{db: db}
+	if err := st.ensureMaterialsFTSBackfill(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("backfill materials fts: %w", err)
+	}
+	return st, nil
 }
 
 // JournalMode returns the active SQLite journal_mode pragma.

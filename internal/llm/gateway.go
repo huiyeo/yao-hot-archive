@@ -230,6 +230,31 @@ func (g *Gateway) WriteChinese(ctx context.Context, in BlindMaterialInput) (Writ
 	return out, nil
 }
 
+// TranslateFullText translates a 资料's full text into Simplified Chinese using the configured translate model.
+// It goes through invokePaidChat so monthly budget circuit-breaker enforcement and usage logging apply automatically.
+func (g *Gateway) TranslateFullText(ctx context.Context, mat domain.Material) (string, string, error) {
+	cfg, err := g.store.GetModelConfig(ctx, domain.ModelStepTranslate)
+	if err != nil {
+		return "", "", err
+	}
+	msgs := buildTranslateFullTextMessages(mat.Title, mat.Body)
+	raw, err := g.invokePaidChat(ctx, domain.ModelStepTranslate, &mat.ID, nil, 1, 0.1, msgs)
+	if err != nil {
+		return "", "", err
+	}
+	var parsed struct {
+		TranslatedBody string `json:"translated_body"`
+	}
+	if err := unmarshalModelJSON(raw, &parsed); err != nil {
+		return "", "", fmt.Errorf("%w: translate json: %v", ErrInvalidModelOutput, err)
+	}
+	body := strings.TrimSpace(parsed.TranslatedBody)
+	if body == "" {
+		return "", "", fmt.Errorf("%w: translate output missing translated_body", ErrInvalidModelOutput)
+	}
+	return body, cfg.Model, nil
+}
+
 type embeddingRequest struct {
 	Model string `json:"model"`
 	Input string `json:"input"`

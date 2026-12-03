@@ -210,6 +210,9 @@ INSERT INTO material_selections (
 	if err := tx.Commit(); err != nil {
 		return domain.MaterialSelection{}, fmt.Errorf("commit manual selection correction: %w", err)
 	}
+	if err := s.SyncMaterialFTS(ctx, in.MaterialID); err != nil {
+		return domain.MaterialSelection{}, fmt.Errorf("sync material %d fts after correction: %w", in.MaterialID, err)
+	}
 	return s.GetSelection(ctx, in.MaterialID, in.InterestID)
 }
 

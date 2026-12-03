@@ -27,13 +27,16 @@
             <span class="badge">{{.SourceTier.Label}}</span>
           </div>
           <h2 style="margin:0;font-size:16px;line-height:1.4;">
-            <a href="{{.URL}}" target="_blank" rel="noopener noreferrer" style="color:var(--ink);">{{.Title}}</a>
+            <a href="/materials/{{.ID}}" style="color:var(--ink);">{{.Title}}</a>
           </h2>
           {{if .Body}}
             <p style="margin:0;font-size:13px;color:var(--secondary);">{{.Body}}</p>
           {{end}}
-          <div class="muted" style="margin-top:auto;padding-top:8px;border-top:1px solid var(--border);display:flex;justify-content:space-between;gap:8px;">
-            <span>{{.SourceName}}</span>
+          <div class="muted" style="margin-top:auto;padding-top:8px;border-top:1px solid var(--border);display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span>
+              {{.SourceName}}
+              {{if .URL}} · <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">原文 ↗</a>{{end}}
+            </span>
             <span class="mono">{{.PublishedAt.Format "2006-01-02 15:04"}}</span>
           </div>
         </article>
