@@ -30,6 +30,14 @@ type MaterialTranslator interface {
 	TranslateFullText(ctx context.Context, mat domain.Material) (translatedBody string, model string, err error)
 }
 
+// MaintenanceRunner executes lifecycle and disaster-recovery jobs (72h expiry, 30d body cleanup, R2 backup).
+type MaintenanceRunner interface {
+	R2Configured() bool
+	RunExpiry(ctx context.Context, mode domain.JobTriggerMode) (domain.ExpiryRunResult, error)
+	RunBodyCleanup(ctx context.Context, mode domain.JobTriggerMode) (domain.BodyCleanupRunResult, error)
+	RunR2Backup(ctx context.Context, mode domain.JobTriggerMode) (domain.BackupRunResult, error)
+}
+
 type translateFlight struct {
 	done chan struct{}
 	res  domain.MaterialTranslation
@@ -43,6 +51,7 @@ type Server struct {
 	collector        *ingest.Collector
 	pipeline         PipelineRunner
 	translator       MaterialTranslator
+	maintenance      MaintenanceRunner
 	clk              clock.Clock
 	tmpl             *templates
 	mux              *http.ServeMux
@@ -51,7 +60,7 @@ type Server struct {
 }
 
 // NewServer constructs a configured HTTP handler for yao-hot.
-func NewServer(st *store.Store, am *auth.Manager, collector *ingest.Collector, pipeline PipelineRunner, translator MaterialTranslator, clk clock.Clock) (*Server, error) {
+func NewServer(st *store.Store, am *auth.Manager, collector *ingest.Collector, pipeline PipelineRunner, translator MaterialTranslator, maintenance MaintenanceRunner, clk clock.Clock) (*Server, error) {
 	tmpl, err := loadTemplates()
 	if err != nil {
 		return nil, err
@@ -62,6 +71,7 @@ func NewServer(st *store.Store, am *auth.Manager, collector *ingest.Collector, p
 		collector:        collector,
 		pipeline:         pipeline,
 		translator:       translator,
+		maintenance:      maintenance,
 		clk:              clk,
 		tmpl:             tmpl,
 		mux:              http.NewServeMux(),
@@ -101,6 +111,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /admin/logout", s.handleLogout)
 	s.mux.HandleFunc("GET /admin", s.requireOwnerPage(s.handleAdminPage))
 	s.mux.HandleFunc("GET /admin/diagnostics", s.requireOwnerPage(s.handleDiagnosticsPage))
+	s.mux.HandleFunc("GET /admin/jobs", s.requireOwnerPage(s.handleAdminJobsPage))
 	s.mux.HandleFunc("POST /admin/interests", s.requireOwnerPage(s.handleCreateInterestForm))
 
 	s.mux.HandleFunc("GET /admin/api/interests", s.requireOwnerAPI(s.handleListInterests))
@@ -132,6 +143,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /admin/api/corrections/events/merge", s.requireOwnerAPI(s.handleMergeEventsAPI))
 	s.mux.HandleFunc("POST /admin/api/corrections/events/split", s.requireOwnerAPI(s.handleSplitMaterialEventAPI))
 	s.mux.HandleFunc("POST /admin/api/corrections/events/unlock", s.requireOwnerAPI(s.handleUnlockEventGroupingAPI))
+
+	s.mux.HandleFunc("GET /admin/api/jobs/runs", s.requireOwnerAPI(s.handleListJobRunsAPI))
+	s.mux.HandleFunc("POST /admin/api/jobs/expiry/run", s.requireOwnerAPI(s.handleRunExpiryJobAPI))
+	s.mux.HandleFunc("POST /admin/api/jobs/body-cleanup/run", s.requireOwnerAPI(s.handleRunBodyCleanupJobAPI))
+	s.mux.HandleFunc("POST /admin/api/jobs/r2-backup/run", s.requireOwnerAPI(s.handleRunR2BackupJobAPI))
 
 	s.mux.HandleFunc("POST /api/push", s.handleExternalPushAPI)
 }

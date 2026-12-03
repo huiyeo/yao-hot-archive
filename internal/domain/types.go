@@ -206,6 +206,8 @@ type Material struct {
 	Body               string            `json:"body"`
 	PublishedAt        time.Time         `json:"published_at"`
 	CollectedAt        time.Time         `json:"collected_at"`
+	ExpiredAt          *time.Time        `json:"expired_at,omitempty"`
+	BodyCleanedAt      *time.Time        `json:"body_cleaned_at,omitempty"`
 	Interests          []InterestSummary `json:"interests"`
 }
 

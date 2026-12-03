@@ -218,6 +218,7 @@
         {{if .IsOwner}}
           <a href="/admin" class="{{if eq .ActiveNav "admin"}}active{{end}}">站主后台</a>
           <a href="/admin/diagnostics" class="{{if eq .ActiveNav "diagnostics"}}active{{end}}">内容诊断</a>
+          <a href="/admin/jobs" class="{{if eq .ActiveNav "jobs"}}active{{end}}">运行记录</a>
           <form method="post" action="/admin/logout" style="display:inline;margin:0;">
             <button type="submit">退出登录</button>
           </form>

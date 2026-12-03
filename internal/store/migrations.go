@@ -479,6 +479,31 @@ CREATE VIRTUAL TABLE IF NOT EXISTS materials_fts USING fts5(
 );
 `,
 	},
+	{
+		version: 10,
+		name:    "material_lifecycle_and_job_run_logs",
+		sql: `
+ALTER TABLE materials ADD COLUMN expired_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE materials ADD COLUMN body_cleaned_at TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_materials_expired ON materials(expired_at, collected_at);
+CREATE INDEX IF NOT EXISTS idx_materials_body_cleaned ON materials(body_cleaned_at, collected_at);
+
+CREATE TABLE IF NOT EXISTS job_run_logs (
+	id              INTEGER PRIMARY KEY AUTOINCREMENT,
+	job_type        TEXT    NOT NULL CHECK (job_type IN ('ingest', 'pipeline', 'digest', 'expiry', 'body_cleanup', 'r2_backup')),
+	trigger_mode    TEXT    NOT NULL DEFAULT 'scheduled' CHECK (trigger_mode IN ('scheduled', 'manual')),
+	status          TEXT    NOT NULL CHECK (status IN ('success', 'failed', 'skipped')),
+	started_at      TEXT    NOT NULL,
+	finished_at     TEXT    NOT NULL,
+	duration_ms     INTEGER NOT NULL DEFAULT 0,
+	processed_count INTEGER NOT NULL DEFAULT 0,
+	detail          TEXT    NOT NULL DEFAULT '',
+	error_summary   TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_job_run_logs_type_id ON job_run_logs(job_type, id DESC);
+CREATE INDEX IF NOT EXISTS idx_job_run_logs_id ON job_run_logs(id DESC);
+`,
+	},
 }
 
 func runMigrations(ctx context.Context, db *sql.DB, now time.Time) error {

@@ -2,9 +2,11 @@ package web
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/huiyeo/yao-hot/internal/clock"
 	"github.com/huiyeo/yao-hot/internal/domain"
@@ -137,10 +139,33 @@ func (s *Server) handleGenerateDigestAPI(w http.ResponseWriter, r *http.Request)
 	if dateStr == "" {
 		dateStr = s.clk.Now().In(clock.ShanghaiLocation).Format("2006-01-02")
 	}
-	digest, err := s.store.GenerateDailyDigest(r.Context(), dateStr, domain.DigestTriggerManual, s.clk.Now())
+	startedWall := time.Now()
+	startedAt := s.clk.Now()
+	digest, err := s.store.GenerateDailyDigest(r.Context(), dateStr, domain.DigestTriggerManual, startedAt)
+	durMS := time.Since(startedWall).Milliseconds()
 	if err != nil {
+		_, _ = s.store.RecordJobRun(r.Context(), domain.JobRunLog{
+			JobType:      domain.JobTypeDigest,
+			TriggerMode:  domain.JobTriggerManual,
+			Status:       domain.JobRunStatusFailed,
+			StartedAt:    startedAt,
+			FinishedAt:   s.clk.Now(),
+			DurationMS:   durMS,
+			Detail:       "手动生成日报：" + dateStr,
+			ErrorSummary: err.Error(),
+		})
 		writeStoreError(w, err)
 		return
 	}
+	_, _ = s.store.RecordJobRun(r.Context(), domain.JobRunLog{
+		JobType:        domain.JobTypeDigest,
+		TriggerMode:    domain.JobTriggerManual,
+		Status:         domain.JobRunStatusSuccess,
+		StartedAt:      startedAt,
+		FinishedAt:     s.clk.Now(),
+		DurationMS:     durMS,
+		ProcessedCount: digest.TotalItems,
+		Detail:         fmt.Sprintf("手动生成日报 %s（共 %d 条）", digest.DigestDate, digest.TotalItems),
+	})
 	writeJSON(w, http.StatusOK, digest)
 }

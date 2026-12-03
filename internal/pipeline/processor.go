@@ -3,8 +3,10 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"sync"
+	"time"
 
 	"github.com/huiyeo/yao-hot/internal/clock"
 	"github.com/huiyeo/yao-hot/internal/domain"
@@ -68,8 +70,30 @@ func (p *Processor) Start(ctx context.Context) {
 			case <-runCtx.Done():
 				return
 			case <-p.notifyCh:
-				if _, err := p.ProcessPending(runCtx); err != nil && runCtx.Err() == nil {
+				startedWall := time.Now()
+				startedAt := p.clk.Now()
+				summary, err := p.ProcessPending(runCtx)
+				if err != nil && runCtx.Err() == nil {
 					log.Printf("pipeline worker error: %v", err)
+				}
+				if runCtx.Err() == nil && (err != nil || summary.ProcessedMaterials > 0 || summary.Selected > 0 || summary.GroupedEvents > 0 || summary.HeatGrouped > 0 || summary.BudgetTripped) {
+					status := domain.JobRunStatusSuccess
+					errSummary := ""
+					if err != nil {
+						status = domain.JobRunStatusFailed
+						errSummary = err.Error()
+					}
+					_, _ = p.store.RecordJobRun(runCtx, domain.JobRunLog{
+						JobType:        domain.JobTypePipeline,
+						TriggerMode:    domain.JobTriggerScheduled,
+						Status:         status,
+						StartedAt:      startedAt,
+						FinishedAt:     p.clk.Now(),
+						DurationMS:     time.Since(startedWall).Milliseconds(),
+						ProcessedCount: summary.ProcessedMaterials,
+						Detail:         fmt.Sprintf("处理 %d 条资料，精选 %d 条，事件归组 %d，热度归组 %d", summary.ProcessedMaterials, summary.Selected, summary.GroupedEvents, summary.HeatGrouped),
+						ErrorSummary:   errSummary,
+					})
 				}
 				if _, err := p.RefreshHeatSnapshots(runCtx); err != nil && runCtx.Err() == nil {
 					log.Printf("heat snapshot refresh error: %v", err)
@@ -120,7 +144,23 @@ func (p *Processor) ProcessPending(ctx context.Context) (domain.PipelineRunSumma
 
 	var summary domain.PipelineRunSummary
 
-	budget, err := p.store.GetBudgetStatus(ctx, p.clk.Now())
+	now := p.clk.Now()
+	if expiredCount, expErr := p.store.MarkExpiredMaterials(ctx, now); expErr != nil {
+		log.Printf("pipeline mark expired materials error: %v", expErr)
+	} else if expiredCount > 0 {
+		_, _ = p.store.RecordJobRun(ctx, domain.JobRunLog{
+			JobType:        domain.JobTypeExpiry,
+			TriggerMode:    domain.JobTriggerScheduled,
+			Status:         domain.JobRunStatusSuccess,
+			StartedAt:      now,
+			FinishedAt:     p.clk.Now(),
+			DurationMS:     0,
+			ProcessedCount: expiredCount,
+			Detail:         "处理前自动标记超 72 小时未处理资料为过期资料",
+		})
+	}
+
+	budget, err := p.store.GetBudgetStatus(ctx, now)
 	if err != nil {
 		return summary, err
 	}

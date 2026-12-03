@@ -73,25 +73,39 @@ func (s *Store) MaterialCanonicalURLExists(ctx context.Context, canonicalURL str
 const materialSelectColumns = `
 m.id, m.source_id, src.name, src.tier,
 m.title, m.url, COALESCE(m.canonical_url, ''), m.content_fingerprint,
-m.body, m.published_at, m.collected_at`
+m.body, m.published_at, m.collected_at, m.expired_at, m.body_cleaned_at`
 
 func scanMaterial(row scannable) (domain.Material, error) {
 	var (
-		m       domain.Material
-		tierInt int
-		pubText string
-		colText string
+		m           domain.Material
+		tierInt     int
+		pubText     string
+		colText     string
+		expiredText string
+		cleanedText string
 	)
 	if err := row.Scan(
 		&m.ID, &m.SourceID, &m.SourceName, &tierInt,
 		&m.Title, &m.URL, &m.CanonicalURL, &m.ContentFingerprint,
-		&m.Body, &pubText, &colText,
+		&m.Body, &pubText, &colText, &expiredText, &cleanedText,
 	); err != nil {
 		return domain.Material{}, err
 	}
 	m.SourceTier = domain.SourceTier(tierInt)
 	m.PublishedAt = parseTimestamp(pubText)
 	m.CollectedAt = parseTimestamp(colText)
+	if expiredText != "" {
+		t := parseTimestamp(expiredText)
+		if !t.IsZero() {
+			m.ExpiredAt = &t
+		}
+	}
+	if cleanedText != "" {
+		t := parseTimestamp(cleanedText)
+		if !t.IsZero() {
+			m.BodyCleanedAt = &t
+		}
+	}
 	return m, nil
 }
 

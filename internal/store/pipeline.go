@@ -31,6 +31,7 @@ JOIN sources src ON src.id = m.source_id
 JOIN source_interests si ON si.source_id = m.source_id
 JOIN interests i ON i.id = si.interest_id
 WHERE m.id > ?
+  AND m.expired_at = ''
   AND i.enabled = 1
   AND i.selection_mode = 'per_item'
   AND NOT EXISTS (

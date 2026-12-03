@@ -1,7 +1,9 @@
 package web
 
 import (
+	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/huiyeo/yao-hot/internal/domain"
 )
@@ -11,11 +13,33 @@ func (s *Server) handleRunPipelineAPI(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, domain.PipelineRunSummary{})
 		return
 	}
+	startedWall := time.Now()
+	startedAt := s.clk.Now()
 	summary, err := s.pipeline.ProcessPending(r.Context())
+	durMS := time.Since(startedWall).Milliseconds()
 	if err != nil {
+		_, _ = s.store.RecordJobRun(r.Context(), domain.JobRunLog{
+			JobType:      domain.JobTypePipeline,
+			TriggerMode:  domain.JobTriggerManual,
+			Status:       domain.JobRunStatusFailed,
+			StartedAt:    startedAt,
+			FinishedAt:   s.clk.Now(),
+			DurationMS:   durMS,
+			ErrorSummary: err.Error(),
+		})
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	_, _ = s.store.RecordJobRun(r.Context(), domain.JobRunLog{
+		JobType:        domain.JobTypePipeline,
+		TriggerMode:    domain.JobTriggerManual,
+		Status:         domain.JobRunStatusSuccess,
+		StartedAt:      startedAt,
+		FinishedAt:     s.clk.Now(),
+		DurationMS:     durMS,
+		ProcessedCount: summary.ProcessedMaterials,
+		Detail:         fmt.Sprintf("处理 %d 条资料，精选 %d 条，事件归组 %d，热度归组 %d", summary.ProcessedMaterials, summary.Selected, summary.GroupedEvents, summary.HeatGrouped),
+	})
 	writeJSON(w, http.StatusOK, summary)
 }
 

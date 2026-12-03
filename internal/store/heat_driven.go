@@ -105,6 +105,7 @@ JOIN sources src ON src.id = m.source_id
 JOIN source_interests si ON si.source_id = m.source_id
 JOIN interests i ON i.id = si.interest_id
 WHERE m.id > ?
+  AND m.expired_at = ''
   AND i.enabled = 1
   AND i.selection_mode = 'heat_driven'
   AND NOT EXISTS (
@@ -699,6 +700,7 @@ JOIN materials m ON m.id = sel.material_id
 JOIN sources src ON src.id = m.source_id
 LEFT JOIN event_materials em ON em.material_id = sel.material_id
 WHERE sel.id > ?
+  AND m.expired_at = ''
   AND sel.manual_locked = 0
   AND sel.status IN ('pending', 'scored')
   AND i.enabled = 1
@@ -719,10 +721,12 @@ LIMIT ?`, afterSelID, limit)
 		var (
 			selState selectionScanState
 
-			mat     domain.Material
-			tierInt int
-			pubStr  string
-			colStr  string
+			mat        domain.Material
+			tierInt    int
+			pubStr     string
+			colStr     string
+			expiredStr string
+			cleanedStr string
 
 			it         domain.Interest
 			visStr     string
@@ -736,7 +740,7 @@ LIMIT ?`, afterSelID, limit)
 		dests := append(selState.dests(),
 			&mat.ID, &mat.SourceID, &mat.SourceName, &tierInt,
 			&mat.Title, &mat.URL, &mat.CanonicalURL, &mat.ContentFingerprint, &mat.Body,
-			&pubStr, &colStr,
+			&pubStr, &colStr, &expiredStr, &cleanedStr,
 			&it.ID, &it.Name, &it.Slug, &visStr, &modeStr, &it.SelectionPrompt,
 			&it.ThresholdTier1, &it.ThresholdTier2, &it.ThresholdTier3, &it.HeatMinSources,
 			&enabledInt, &itCreated, &itUpdated,
@@ -749,6 +753,16 @@ LIMIT ?`, afterSelID, limit)
 		mat.SourceTier = domain.SourceTier(tierInt)
 		mat.PublishedAt = parseTimestamp(pubStr)
 		mat.CollectedAt = parseTimestamp(colStr)
+		if expiredStr != "" {
+			if t := parseTimestamp(expiredStr); !t.IsZero() {
+				mat.ExpiredAt = &t
+			}
+		}
+		if cleanedStr != "" {
+			if t := parseTimestamp(cleanedStr); !t.IsZero() {
+				mat.BodyCleanedAt = &t
+			}
+		}
 
 		if it.HeatMinSources <= 0 {
 			it.HeatMinSources = domain.DefaultHeatMinSources

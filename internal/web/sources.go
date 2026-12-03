@@ -4,8 +4,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/huiyeo/yao-hot/internal/domain"
 	"github.com/huiyeo/yao-hot/internal/ingest"
@@ -221,8 +223,21 @@ func (s *Server) handleCollectSourceAPI(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
 		return
 	}
+	startedWall := time.Now()
+	startedAt := s.clk.Now()
 	res, err := s.collector.CollectSource(r.Context(), id)
+	durMS := time.Since(startedWall).Milliseconds()
 	if err != nil {
+		_, _ = s.store.RecordJobRun(r.Context(), domain.JobRunLog{
+			JobType:      domain.JobTypeIngest,
+			TriggerMode:  domain.JobTriggerManual,
+			Status:       domain.JobRunStatusFailed,
+			StartedAt:    startedAt,
+			FinishedAt:   s.clk.Now(),
+			DurationMS:   durMS,
+			Detail:       fmt.Sprintf("手动采集信源 #%d", id),
+			ErrorSummary: err.Error(),
+		})
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			writeStoreError(w, err)
@@ -235,6 +250,16 @@ func (s *Server) handleCollectSourceAPI(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
+	_, _ = s.store.RecordJobRun(r.Context(), domain.JobRunLog{
+		JobType:        domain.JobTypeIngest,
+		TriggerMode:    domain.JobTriggerManual,
+		Status:         domain.JobRunStatusSuccess,
+		StartedAt:      startedAt,
+		FinishedAt:     s.clk.Now(),
+		DurationMS:     durMS,
+		ProcessedCount: res.Inserted,
+		Detail:         fmt.Sprintf("手动采集信源 #%d：抓取 %d，新增 %d，去重 %d", id, res.Fetched, res.Inserted, res.Duplicate),
+	})
 	writeJSON(w, http.StatusOK, res)
 }
 

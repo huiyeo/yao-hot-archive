@@ -25,6 +25,8 @@
               <span class="badge {{if eq .Visibility "public"}}badge-public{{else}}badge-private{{end}}">{{.Name}}</span>
             {{end}}
             <span class="badge">{{.SourceTier.Label}}</span>
+            {{if .ExpiredAt}}<span class="badge badge-danger">过期资料</span>{{end}}
+            {{if .BodyCleanedAt}}<span class="badge">正文已清理</span>{{end}}
           </div>
           <h2 style="margin:0;font-size:16px;line-height:1.4;">
             <a href="/materials/{{.ID}}" style="color:var(--ink);">{{.Title}}</a>

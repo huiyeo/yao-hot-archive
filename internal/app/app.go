@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/huiyeo/yao-hot/internal/auth"
+	"github.com/huiyeo/yao-hot/internal/backup"
 	"github.com/huiyeo/yao-hot/internal/clock"
+	"github.com/huiyeo/yao-hot/internal/domain"
 	"github.com/huiyeo/yao-hot/internal/ingest"
 	"github.com/huiyeo/yao-hot/internal/llm"
 	"github.com/huiyeo/yao-hot/internal/pipeline"
@@ -25,6 +27,7 @@ type Config struct {
 	MaxFetchConcurrency int
 	JinaReaderBaseURL   string
 	JinaAPIKey          string
+	R2                  backup.R2Config
 	Clock               clock.Clock
 	HTTPClient          *http.Client
 }
@@ -61,6 +64,9 @@ func New(cfg Config) (*App, error) {
 	proc := pipeline.NewProcessor(st, gateway, cfg.Clock)
 	proc.Start(context.Background())
 
+	r2Backuper := backup.NewR2Backuper(st, cfg.R2, cfg.HTTPClient, cfg.Clock)
+	maint := backup.NewMaintenanceService(st, r2Backuper, cfg.Clock)
+
 	collector := ingest.NewCollector(cfg.HTTPClient, st, cfg.Clock, ingest.CollectorOptions{
 		MaxBodyBytes:        cfg.MaxResponseBody,
 		MaxConcurrency:      cfg.MaxFetchConcurrency,
@@ -71,11 +77,33 @@ func New(cfg Config) (*App, error) {
 	})
 	scheduler := ingest.NewScheduler(st, collector, cfg.Clock, func() {
 		proc.Trigger()
-		tickCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		tickCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		_, _ = st.EnsureDueDailyDigest(tickCtx, cfg.Clock.Now())
+		maint.RunDue(tickCtx)
+		if generated, err := st.EnsureDueDailyDigest(tickCtx, cfg.Clock.Now()); err != nil {
+			now := cfg.Clock.Now()
+			_, _ = st.RecordJobRun(tickCtx, domain.JobRunLog{
+				JobType:      domain.JobTypeDigest,
+				TriggerMode:  domain.JobTriggerScheduled,
+				Status:       domain.JobRunStatusFailed,
+				StartedAt:    now,
+				FinishedAt:   now,
+				ErrorSummary: err.Error(),
+			})
+		} else if generated {
+			now := cfg.Clock.Now()
+			_, _ = st.RecordJobRun(tickCtx, domain.JobRunLog{
+				JobType:        domain.JobTypeDigest,
+				TriggerMode:    domain.JobTriggerScheduled,
+				Status:         domain.JobRunStatusSuccess,
+				StartedAt:      now,
+				FinishedAt:     now,
+				ProcessedCount: 1,
+				Detail:         "定时生成今日日报：" + now.In(clock.ShanghaiLocation).Format("2006-01-02"),
+			})
+		}
 	})
-	webServer, err := web.NewServer(st, authMgr, collector, proc, gateway, cfg.Clock)
+	webServer, err := web.NewServer(st, authMgr, collector, proc, gateway, maint, cfg.Clock)
 	if err != nil {
 		proc.Stop()
 		_ = st.Close()

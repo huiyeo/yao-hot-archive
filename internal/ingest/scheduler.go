@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -72,7 +73,14 @@ func (s *Scheduler) RunDue(ctx context.Context) error {
 	}
 	close(jobs)
 
-	var wg sync.WaitGroup
+	startedWall := time.Now()
+	var (
+		wg            sync.WaitGroup
+		resMu         sync.Mutex
+		totalInserted int
+		errCount      int
+		firstErr      string
+	)
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
@@ -81,11 +89,37 @@ func (s *Scheduler) RunDue(ctx context.Context) error {
 				if ctx.Err() != nil {
 					return
 				}
-				_, _ = s.collector.CollectSource(ctx, id)
+				res, err := s.collector.CollectSource(ctx, id)
+				resMu.Lock()
+				if err != nil {
+					errCount++
+					if firstErr == "" {
+						firstErr = err.Error()
+					}
+				} else {
+					totalInserted += res.Inserted
+				}
+				resMu.Unlock()
 			}
 		}()
 	}
 	wg.Wait()
+
+	status := domain.JobRunStatusSuccess
+	if errCount > 0 && totalInserted == 0 {
+		status = domain.JobRunStatusFailed
+	}
+	_, _ = s.store.RecordJobRun(ctx, domain.JobRunLog{
+		JobType:        domain.JobTypeIngest,
+		TriggerMode:    domain.JobTriggerScheduled,
+		Status:         status,
+		StartedAt:      now,
+		FinishedAt:     s.clk.Now(),
+		DurationMS:     time.Since(startedWall).Milliseconds(),
+		ProcessedCount: totalInserted,
+		Detail:         fmt.Sprintf("定时采集 %d 个信源，新增 %d 条资料", len(dueIDs), totalInserted),
+		ErrorSummary:   firstErr,
+	})
 	return nil
 }
 

@@ -1,0 +1,173 @@
+{{define "content"}}
+<div style="display:flex;flex-direction:column;gap:16px;">
+  <div class="card" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+    <div>
+      <h1 style="margin:0;font-size:20px;">运行记录与维护任务</h1>
+      <p class="muted" style="margin:4px 0 0;">
+        集中查看信源采集、模型处理、每日日报、过期标记、正文清理与 R2 备份的历史执行结果，并支持一键手动触发。
+      </p>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+      <button type="button" class="btn btn-sm" onclick="triggerJob('/admin/api/jobs/expiry/run', this, '过期标记')">执行过期标记</button>
+      <button type="button" class="btn btn-sm" onclick="triggerJob('/admin/api/jobs/body-cleanup/run', this, '正文清理')">执行正文清理</button>
+      <button type="button" class="btn btn-sm btn-primary" onclick="triggerJob('/admin/api/jobs/r2-backup/run', this, 'R2 备份')">执行 R2 备份</button>
+    </div>
+  </div>
+
+  <div id="job-action-status" class="card" style="display:none;padding:12px 16px;"></div>
+
+  <div class="grid-2">
+    {{range .SummaryCards}}
+      <div class="card" style="display:flex;flex-direction:column;gap:8px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <strong>{{.JobLabel}}</strong>
+          {{if .Latest}}
+            {{if eq .Latest.Status "success"}}
+              <span class="badge badge-public">{{.Latest.Status.Label}}</span>
+            {{else if eq .Latest.Status "failed"}}
+              <span class="badge badge-danger">{{.Latest.Status.Label}}</span>
+            {{else}}
+              <span class="badge">{{.Latest.Status.Label}}</span>
+            {{end}}
+          {{else}}
+            <span class="badge">暂无记录</span>
+          {{end}}
+        </div>
+        {{if .Latest}}
+          <div class="muted mono">
+            最近执行：{{.Latest.StartedAt.Format "2006-01-02 15:04:05"}} · 耗时 {{.Latest.DurationMS}} ms · 处理 {{.Latest.ProcessedCount}} 条（{{.Latest.TriggerMode.Label}}）
+          </div>
+          {{if .Latest.Detail}}
+            <div style="font-size:13px;color:var(--secondary);">{{.Latest.Detail}}</div>
+          {{end}}
+          {{if .Latest.ErrorSummary}}
+            <div class="alert-err" style="margin:0;">错误摘要：{{.Latest.ErrorSummary}}</div>
+          {{end}}
+        {{else}}
+          <div class="muted">尚无历史运行记录。{{if and (eq .JobType "r2_backup") (not $.R2Configured)}}（当前未配置 R2 凭证）{{end}}</div>
+        {{end}}
+      </div>
+    {{end}}
+  </div>
+
+  <div class="card">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;">
+      <h2 style="margin:0;font-size:16px;">最近运行记录</h2>
+      <div class="interest-pills">
+        <a href="/admin/jobs" class="pill {{if eq .FilterType ""}}pill-active{{end}}">全部</a>
+        {{range .AllJobTypes}}
+          <a href="/admin/jobs?job_type={{.}}" class="pill {{if eq (printf "%s" .) $.FilterType}}pill-active{{end}}">{{.Label}}</a>
+        {{end}}
+      </div>
+    </div>
+
+    <div style="overflow-x:auto;">
+      <table id="job-runs-table" style="width:100%;border-collapse:collapse;font-size:13px;">
+        <thead>
+          <tr style="text-align:left;border-bottom:1px solid var(--border);color:var(--secondary);">
+            <th style="padding:8px 6px;">时间</th>
+            <th style="padding:8px 6px;">任务类型</th>
+            <th style="padding:8px 6px;">触发方式</th>
+            <th style="padding:8px 6px;">状态</th>
+            <th style="padding:8px 6px;">耗时</th>
+            <th style="padding:8px 6px;">处理条数</th>
+            <th style="padding:8px 6px;">详情 / 错误摘要</th>
+          </tr>
+        </thead>
+        <tbody id="job-runs-tbody">
+          {{if .Runs}}
+            {{range .Runs}}
+              <tr style="border-bottom:1px solid var(--border);">
+                <td class="mono" style="padding:8px 6px;white-space:nowrap;">{{.StartedAt.Format "2006-01-02 15:04:05"}}</td>
+                <td style="padding:8px 6px;white-space:nowrap;"><strong>{{.JobLabel}}</strong></td>
+                <td style="padding:8px 6px;white-space:nowrap;">{{.TriggerMode.Label}}</td>
+                <td style="padding:8px 6px;white-space:nowrap;">
+                  {{if eq .Status "success"}}
+                    <span class="badge badge-public">{{.Status.Label}}</span>
+                  {{else if eq .Status "failed"}}
+                    <span class="badge badge-danger">{{.Status.Label}}</span>
+                  {{else}}
+                    <span class="badge">{{.Status.Label}}</span>
+                  {{end}}
+                </td>
+                <td class="mono" style="padding:8px 6px;white-space:nowrap;">{{.DurationMS}} ms</td>
+                <td class="mono" style="padding:8px 6px;white-space:nowrap;">{{.ProcessedCount}}</td>
+                <td style="padding:8px 6px;">
+                  {{if .Detail}}<div>{{.Detail}}</div>{{end}}
+                  {{if .ErrorSummary}}<div style="color:var(--danger);">{{.ErrorSummary}}</div>{{end}}
+                </td>
+              </tr>
+            {{end}}
+          {{else}}
+            <tr><td colspan="7" class="muted" style="padding:14px 6px;text-align:center;">暂无运行记录。</td></tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script>
+async function triggerJob(endpoint, btn, label) {
+  var statusBox = document.getElementById('job-action-status');
+  var origText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = label + '执行中…';
+  statusBox.style.display = 'block';
+  statusBox.textContent = '正在执行「' + label + '」，请稍候…';
+  try {
+    var res = await fetch(endpoint, { method: 'POST', headers: { 'Accept': 'application/json' } });
+    var data = await res.json();
+    if (!res.ok) {
+      statusBox.innerHTML = '<span style="color:var(--danger);">「' + label + '」执行失败：' + (data.error || res.status) + '</span>';
+    } else {
+      var detail = (data.run && data.run.detail) ? data.run.detail : '执行完成';
+      statusBox.innerHTML = '<span style="color:var(--green);">「' + label + '」执行成功：' + detail + '</span>';
+    }
+    await refreshJobRuns();
+  } catch (e) {
+    statusBox.innerHTML = '<span style="color:var(--danger);">请求失败：' + e.message + '</span>';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origText;
+  }
+}
+
+async function refreshJobRuns() {
+  var params = new URLSearchParams(window.location.search);
+  var jt = params.get('job_type') || '';
+  var url = '/admin/api/jobs/runs?limit=100' + (jt ? '&job_type=' + encodeURIComponent(jt) : '');
+  var res = await fetch(url, { headers: { 'Accept': 'application/json' } });
+  if (!res.ok) return;
+  var payload = await res.json();
+  var tbody = document.getElementById('job-runs-tbody');
+  if (!tbody || !payload.runs) return;
+  if (payload.runs.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="7" class="muted" style="padding:14px 6px;text-align:center;">暂无运行记录。</td></tr>';
+    return;
+  }
+  tbody.innerHTML = payload.runs.map(function(r) {
+    var badgeClass = r.status === 'success' ? 'badge-public' : (r.status === 'failed' ? 'badge-danger' : '');
+    var statusLabel = r.status === 'success' ? '成功' : (r.status === 'failed' ? '失败' : '已跳过');
+    var triggerLabel = r.trigger_mode === 'manual' ? '手动触发' : '定时任务';
+    var ts = (r.started_at || '').replace('T', ' ').slice(0, 19);
+    var detailHtml = '';
+    if (r.detail) detailHtml += '<div>' + escapeHtml(r.detail) + '</div>';
+    if (r.error_summary) detailHtml += '<div style="color:var(--danger);">' + escapeHtml(r.error_summary) + '</div>';
+    return '<tr style="border-bottom:1px solid var(--border);">' +
+      '<td class="mono" style="padding:8px 6px;white-space:nowrap;">' + escapeHtml(ts) + '</td>' +
+      '<td style="padding:8px 6px;white-space:nowrap;"><strong>' + escapeHtml(r.job_label || r.job_type) + '</strong></td>' +
+      '<td style="padding:8px 6px;white-space:nowrap;">' + triggerLabel + '</td>' +
+      '<td style="padding:8px 6px;white-space:nowrap;"><span class="badge ' + badgeClass + '">' + statusLabel + '</span></td>' +
+      '<td class="mono" style="padding:8px 6px;white-space:nowrap;">' + (r.duration_ms || 0) + ' ms</td>' +
+      '<td class="mono" style="padding:8px 6px;white-space:nowrap;">' + (r.processed_count || 0) + '</td>' +
+      '<td style="padding:8px 6px;">' + detailHtml + '</td>' +
+      '</tr>';
+  }).join('');
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+</script>
+{{end}}

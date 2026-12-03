@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/huiyeo/yao-hot/internal/app"
+	"github.com/huiyeo/yao-hot/internal/backup"
 	"github.com/huiyeo/yao-hot/internal/clock"
 )
 
@@ -32,7 +33,16 @@ func main() {
 		MaxFetchConcurrency: int(envInt64("YAO_HOT_MAX_FETCH_CONCURRENCY", 0)),
 		JinaReaderBaseURL:   os.Getenv("YAO_HOT_JINA_BASE_URL"),
 		JinaAPIKey:          os.Getenv("YAO_HOT_JINA_API_KEY"),
-		Clock:               clock.RealClock{},
+		R2: backup.R2Config{
+			Endpoint:        os.Getenv("YAO_HOT_R2_ENDPOINT"),
+			Bucket:          os.Getenv("YAO_HOT_R2_BUCKET"),
+			AccessKeyID:     os.Getenv("YAO_HOT_R2_ACCESS_KEY_ID"),
+			SecretAccessKey: os.Getenv("YAO_HOT_R2_SECRET_ACCESS_KEY"),
+			Region:          os.Getenv("YAO_HOT_R2_REGION"),
+			KeyPrefix:       os.Getenv("YAO_HOT_R2_KEY_PREFIX"),
+			RetentionDays:   int(envInt64("YAO_HOT_BACKUP_RETENTION_DAYS", 30)),
+		},
+		Clock: clock.RealClock{},
 	})
 	if err != nil {
 		log.Fatalf("initialize yao-hot: %v", err)
