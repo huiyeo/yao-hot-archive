@@ -21,6 +21,10 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # 本仓库使用 SHA-256 对象格式，默认的按 SHA 定向 fetch 会报
+          # "couldn't find remote ref <sha>"；先取全量引用再按 SHA 检出。
+          fetch-depth: 0
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -66,6 +70,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
