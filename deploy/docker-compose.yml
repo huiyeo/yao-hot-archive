@@ -1,0 +1,40 @@
+# yao-hot 的单服务 compose 文件，拷贝到 /opt/yao-hot/docker-compose.yml 使用（ADR-0008）。
+# 镜像由 GitHub Actions 构建推送到 GHCR；升级与回滚走 deploy/update.sh。
+name: yao-hot
+
+services:
+  yao-hot:
+    image: ${YAO_HOT_IMAGE:-ghcr.io/huiyeo/yao-hot:latest}
+    container_name: yao-hot
+    restart: unless-stopped
+    env_file:
+      - /etc/yao-hot/yao-hot.env
+    environment:
+      # 容器内监听全部地址，端口只发布到宿主机 127.0.0.1，由 Caddy 反代。
+      YAO_HOT_ADDR: 0.0.0.0:8080
+      YAO_HOT_DB_PATH: /var/lib/yao-hot/yao-hot.db
+      # 与 clock.ShanghaiLocation 一致，日志时间戳与日报窗口对齐（ADR-0008）。
+      TZ: Asia/Shanghai
+      # 备份快照的临时文件落在数据卷上，根文件系统保持只读。
+      TMPDIR: /var/lib/yao-hot
+      # ADR-0003 的内存预算：堆上限交给运行时，整进程峰值交给 cgroup。
+      GOMEMLIMIT: 350MiB
+    ports:
+      - 127.0.0.1:8080:8080
+    volumes:
+      - /var/lib/yao-hot:/var/lib/yao-hot
+    mem_limit: 700m
+    mem_reservation: 400m
+    memswap_limit: 700m
+    pids_limit: 512
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

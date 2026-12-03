@@ -3,6 +3,7 @@ package clock
 import (
 	"sync"
 	"time"
+	_ "time/tzdata"
 )
 
 // ShanghaiLocation is the global business timezone (UTC+8, Asia/Shanghai).
