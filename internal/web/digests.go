@@ -32,15 +32,18 @@ func (s *Server) handleLatestDigestPage(w http.ResponseWriter, r *http.Request) 
 	if hasDigest {
 		pageTitle = "每日日报 · " + digest.DigestDate
 	}
-	s.tmpl.render(w, http.StatusOK, "digest.html", map[string]any{
-		"PageTitle":  pageTitle,
-		"ActiveNav":  "digest",
-		"IsOwner":    isOwner,
-		"HasDigest":  hasDigest,
-		"Digest":     digest,
-		"Archives":   archives,
-		"ActiveDate": digest.DigestDate,
-		"TodayDate":  s.clk.Now().In(clock.ShanghaiLocation).Format("2006-01-02"),
+	s.renderPage(w, r, http.StatusOK, "digest.html", map[string]any{
+		"PageTitle":       pageTitle,
+		"MetaDescription": "yao-hot 每日北京时间 08:00 自动出刊的公开要闻汇总日报。",
+		"RSSFeedURL":      "/digest/rss.xml",
+		"RSSFeedTitle":    "每日日报 · yao-hot",
+		"ActiveNav":       "digest",
+		"IsOwner":         isOwner,
+		"HasDigest":       hasDigest,
+		"Digest":          digest,
+		"Archives":        archives,
+		"ActiveDate":      digest.DigestDate,
+		"TodayDate":       s.clk.Now().In(clock.ShanghaiLocation).Format("2006-01-02"),
 	})
 }
 
@@ -65,15 +68,19 @@ func (s *Server) handleDigestByDatePage(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "load digest archives failed", http.StatusInternalServerError)
 		return
 	}
-	s.tmpl.render(w, http.StatusOK, "digest.html", map[string]any{
-		"PageTitle":  "每日日报 · " + digest.DigestDate,
-		"ActiveNav":  "digest",
-		"IsOwner":    isOwner,
-		"HasDigest":  true,
-		"Digest":     digest,
-		"Archives":   archives,
-		"ActiveDate": digest.DigestDate,
-		"TodayDate":  s.clk.Now().In(clock.ShanghaiLocation).Format("2006-01-02"),
+	s.renderPage(w, r, http.StatusOK, "digest.html", map[string]any{
+		"PageTitle":       "每日日报 · " + digest.DigestDate,
+		"MetaDescription": "yao-hot " + digest.DigestDate + " 每日要闻汇总，按公开关注领域分栏呈现。",
+		"OGType":          "article",
+		"RSSFeedURL":      "/digest/rss.xml",
+		"RSSFeedTitle":    "每日日报 · yao-hot",
+		"ActiveNav":       "digest",
+		"IsOwner":         isOwner,
+		"HasDigest":       true,
+		"Digest":          digest,
+		"Archives":        archives,
+		"ActiveDate":      digest.DigestDate,
+		"TodayDate":       s.clk.Now().In(clock.ShanghaiLocation).Format("2006-01-02"),
 	})
 }
 
@@ -84,12 +91,15 @@ func (s *Server) handleDigestArchivePage(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "load digest archives failed", http.StatusInternalServerError)
 		return
 	}
-	s.tmpl.render(w, http.StatusOK, "digests.html", map[string]any{
-		"PageTitle": "历史日报归档",
-		"ActiveNav": "digest",
-		"IsOwner":   isOwner,
-		"Archives":  archives,
-		"TodayDate": s.clk.Now().In(clock.ShanghaiLocation).Format("2006-01-02"),
+	s.renderPage(w, r, http.StatusOK, "digests.html", map[string]any{
+		"PageTitle":       "历史日报归档",
+		"MetaDescription": "yao-hot 历期每日要闻日报归档目录。",
+		"RSSFeedURL":      "/digest/rss.xml",
+		"RSSFeedTitle":    "每日日报 · yao-hot",
+		"ActiveNav":       "digest",
+		"IsOwner":         isOwner,
+		"Archives":        archives,
+		"TodayDate":       s.clk.Now().In(clock.ShanghaiLocation).Format("2006-01-02"),
 	})
 }
 
@@ -142,5 +152,6 @@ func (s *Server) handleGenerateDigestAPI(w http.ResponseWriter, r *http.Request)
 		writeStoreError(w, err)
 		return
 	}
+	s.InvalidatePublicCache()
 	writeJSON(w, http.StatusOK, digest)
 }

@@ -45,15 +45,18 @@ func (s *Server) handleHomePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.tmpl.render(w, http.StatusOK, "home.html", map[string]any{
-		"PageTitle":     "首页精选",
-		"ActiveNav":     "home",
-		"IsOwner":       isOwner,
-		"Interests":     interests,
-		"HotEvents":     hotEvents,
-		"Columns":       columns,
-		"TotalSelected": totalSelected,
-		"NowLabel":      s.clk.Now().In(clock.ShanghaiLocation).Format("2006-01-02 15:04"),
+	s.renderPage(w, r, http.StatusOK, "home.html", map[string]any{
+		"PageTitle":       "首页精选",
+		"MetaDescription": defaultSiteDescription,
+		"RSSFeedURL":      "/digest/rss.xml",
+		"RSSFeedTitle":    "每日日报 · yao-hot",
+		"ActiveNav":       "home",
+		"IsOwner":         isOwner,
+		"Interests":       interests,
+		"HotEvents":       hotEvents,
+		"Columns":         columns,
+		"TotalSelected":   totalSelected,
+		"NowLabel":        s.clk.Now().In(clock.ShanghaiLocation).Format("2006-01-02 15:04"),
 	})
 }
 
@@ -87,12 +90,22 @@ func (s *Server) handleInterestPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.tmpl.render(w, http.StatusOK, "interest.html", map[string]any{
-		"PageTitle": interest.Name,
-		"ActiveNav": "interest:" + interest.Slug,
-		"IsOwner":   isOwner,
-		"Interests": navInterests,
-		"Interest":  interest,
-		"Cards":     cards,
-	})
+	desc := interest.SelectionPrompt
+	if strings.TrimSpace(desc) == "" {
+		desc = "yao-hot「" + interest.Name + "」关注领域精选要闻汇总。"
+	}
+	pageData := map[string]any{
+		"PageTitle":       interest.Name,
+		"MetaDescription": desc,
+		"ActiveNav":       "interest:" + interest.Slug,
+		"IsOwner":         isOwner,
+		"Interests":       navInterests,
+		"Interest":        interest,
+		"Cards":           cards,
+	}
+	if interest.Visibility == domain.VisibilityPublic {
+		pageData["RSSFeedURL"] = "/interests/" + interest.Slug + "/rss.xml"
+		pageData["RSSFeedTitle"] = interest.Name + " 精选 · yao-hot"
+	}
+	s.renderPage(w, r, http.StatusOK, "interest.html", pageData)
 }

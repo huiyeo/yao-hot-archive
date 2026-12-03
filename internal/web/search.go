@@ -26,13 +26,14 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 		pageTitle = "搜索：" + q
 	}
 
-	s.tmpl.render(w, http.StatusOK, "search.html", map[string]any{
-		"PageTitle": pageTitle,
-		"ActiveNav": "search",
-		"IsOwner":   isOwner,
-		"Interests": navInterests,
-		"Query":     q,
-		"Result":    result,
+	s.renderPage(w, r, http.StatusOK, "search.html", map[string]any{
+		"PageTitle":       pageTitle,
+		"MetaDescription": "在 yao-hot 公开关注领域的精选摘要与原始资料中进行全文检索。",
+		"ActiveNav":       "search",
+		"IsOwner":         isOwner,
+		"Interests":       navInterests,
+		"Query":           q,
+		"Result":          result,
 	})
 }
 

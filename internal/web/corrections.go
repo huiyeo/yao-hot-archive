@@ -66,6 +66,7 @@ func (s *Server) handleCorrectSelectionAPI(w http.ResponseWriter, r *http.Reques
 		writeStoreError(w, err)
 		return
 	}
+	s.InvalidatePublicCache()
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -80,6 +81,7 @@ func (s *Server) handleUnlockSelectionAPI(w http.ResponseWriter, r *http.Request
 		writeStoreError(w, err)
 		return
 	}
+	s.InvalidatePublicCache()
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -100,6 +102,7 @@ func (s *Server) handleMoveMaterialEventAPI(w http.ResponseWriter, r *http.Reque
 		writeStoreError(w, err)
 		return
 	}
+	s.InvalidatePublicCache()
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -114,6 +117,7 @@ func (s *Server) handleMergeEventsAPI(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	s.InvalidatePublicCache()
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -133,6 +137,7 @@ func (s *Server) handleSplitMaterialEventAPI(w http.ResponseWriter, r *http.Requ
 		writeStoreError(w, err)
 		return
 	}
+	s.InvalidatePublicCache()
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -147,6 +152,7 @@ func (s *Server) handleUnlockEventGroupingAPI(w http.ResponseWriter, r *http.Req
 		writeStoreError(w, err)
 		return
 	}
+	s.InvalidatePublicCache()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"material_id":    req.MaterialID,
 		"event_grouping": grouping,

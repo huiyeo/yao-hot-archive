@@ -23,10 +23,14 @@ type Config struct {
 	CookieSecure        bool
 	MaxResponseBody     int64
 	MaxFetchConcurrency int
-	JinaReaderBaseURL   string
-	JinaAPIKey          string
-	Clock               clock.Clock
-	HTTPClient          *http.Client
+	JinaReaderBaseURL      string
+	JinaAPIKey             string
+	PublicBaseURL          string
+	RateLimitPublicPerMin  int
+	RateLimitSearchPerMin  int
+	RateLimitTranslatePerMin int
+	Clock                  clock.Clock
+	HTTPClient             *http.Client
 }
 
 // App is the top-level runnable yao-hot application.
@@ -69,18 +73,28 @@ func New(cfg Config) (*App, error) {
 		OnMaterialPersisted: proc.OnMaterialPersisted,
 		OnBatchInserted:     proc.Trigger,
 	})
-	scheduler := ingest.NewScheduler(st, collector, cfg.Clock, func() {
-		proc.Trigger()
-		tickCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		_, _ = st.EnsureDueDailyDigest(tickCtx, cfg.Clock.Now())
+	webServer, err := web.NewServer(st, authMgr, collector, proc, gateway, cfg.Clock, web.ServerOptions{
+		PublicBaseURL: cfg.PublicBaseURL,
+		RateLimits: web.RateLimitConfig{
+			PublicPerMin:    cfg.RateLimitPublicPerMin,
+			SearchPerMin:    cfg.RateLimitSearchPerMin,
+			TranslatePerMin: cfg.RateLimitTranslatePerMin,
+		},
 	})
-	webServer, err := web.NewServer(st, authMgr, collector, proc, gateway, cfg.Clock)
 	if err != nil {
 		proc.Stop()
 		_ = st.Close()
 		return nil, err
 	}
+	proc.SetOnSelectionPromoted(webServer.InvalidatePublicCache)
+	scheduler := ingest.NewScheduler(st, collector, cfg.Clock, func() {
+		proc.Trigger()
+		tickCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if generated, err := st.EnsureDueDailyDigest(tickCtx, cfg.Clock.Now()); err == nil && generated {
+			webServer.InvalidatePublicCache()
+		}
+	})
 
 	return &App{
 		store:     st,

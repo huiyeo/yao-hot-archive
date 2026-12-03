@@ -35,13 +35,22 @@ func (s *Server) handleMaterialDetailPage(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	s.tmpl.render(w, http.StatusOK, "material_detail.html", map[string]any{
-		"PageTitle":    detail.DisplayTitle,
-		"ActiveNav":    "materials",
-		"IsOwner":      isOwner,
-		"Interests":    navInterests,
-		"Detail":       detail,
-		"CanTranslate": detail.TranslationEligible || isOwner,
+	desc := detail.Material.Body
+	for _, sel := range detail.Selections {
+		if strings.TrimSpace(sel.ZhSummary) != "" {
+			desc = sel.ZhSummary
+			break
+		}
+	}
+	s.renderPage(w, r, http.StatusOK, "material_detail.html", map[string]any{
+		"PageTitle":       detail.DisplayTitle,
+		"MetaDescription": desc,
+		"OGType":          "article",
+		"ActiveNav":       "materials",
+		"IsOwner":         isOwner,
+		"Interests":       navInterests,
+		"Detail":          detail,
+		"CanTranslate":    detail.TranslationEligible || isOwner,
 	})
 }
 

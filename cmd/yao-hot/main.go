@@ -30,9 +30,13 @@ func main() {
 		CookieSecure:        os.Getenv("YAO_HOT_COOKIE_SECURE") == "true",
 		MaxResponseBody:     envInt64("YAO_HOT_MAX_RESPONSE_BYTES", 0),
 		MaxFetchConcurrency: int(envInt64("YAO_HOT_MAX_FETCH_CONCURRENCY", 0)),
-		JinaReaderBaseURL:   os.Getenv("YAO_HOT_JINA_BASE_URL"),
-		JinaAPIKey:          os.Getenv("YAO_HOT_JINA_API_KEY"),
-		Clock:               clock.RealClock{},
+		JinaReaderBaseURL:        os.Getenv("YAO_HOT_JINA_BASE_URL"),
+		JinaAPIKey:               os.Getenv("YAO_HOT_JINA_API_KEY"),
+		PublicBaseURL:            os.Getenv("YAO_HOT_PUBLIC_BASE_URL"),
+		RateLimitPublicPerMin:    int(envInt64("YAO_HOT_RATE_LIMIT_PUBLIC_PER_MIN", 0)),
+		RateLimitSearchPerMin:    int(envInt64("YAO_HOT_RATE_LIMIT_SEARCH_PER_MIN", 0)),
+		RateLimitTranslatePerMin: int(envInt64("YAO_HOT_RATE_LIMIT_TRANSLATE_PER_MIN", 0)),
+		Clock:                    clock.RealClock{},
 	})
 	if err != nil {
 		log.Fatalf("initialize yao-hot: %v", err)

@@ -25,9 +25,10 @@ type Processor struct {
 	materialLocks map[int64]*materialLockEntry
 	notifyCh      chan struct{}
 
-	lifecycleMu sync.Mutex
-	cancel      context.CancelFunc
-	wg          sync.WaitGroup
+	lifecycleMu         sync.Mutex
+	cancel              context.CancelFunc
+	wg                  sync.WaitGroup
+	onSelectionPromoted func()
 }
 
 type materialLockEntry struct {
@@ -100,6 +101,13 @@ func (p *Processor) Trigger() {
 	}
 }
 
+// SetOnSelectionPromoted registers a callback invoked whenever ProcessPending promotes one or more 精选 items.
+func (p *Processor) SetOnSelectionPromoted(fn func()) {
+	p.lifecycleMu.Lock()
+	p.onSelectionPromoted = fn
+	p.lifecycleMu.Unlock()
+}
+
 const pendingBatchSize = 200
 
 type stepOutcome int
@@ -119,6 +127,16 @@ func (p *Processor) ProcessPending(ctx context.Context) (domain.PipelineRunSumma
 	defer p.runMu.Unlock()
 
 	var summary domain.PipelineRunSummary
+	defer func() {
+		if summary.Selected > 0 {
+			p.lifecycleMu.Lock()
+			cb := p.onSelectionPromoted
+			p.lifecycleMu.Unlock()
+			if cb != nil {
+				cb()
+			}
+		}
+	}()
 
 	budget, err := p.store.GetBudgetStatus(ctx, p.clk.Now())
 	if err != nil {
