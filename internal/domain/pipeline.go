@@ -226,25 +226,30 @@ func (s SelectionStatus) Label() string {
 
 // MaterialSelection stores dual-blind scoring, threshold decision, and Chinese writing output.
 type MaterialSelection struct {
-	ID               int64           `json:"id"`
-	MaterialID       int64           `json:"material_id"`
-	InterestID       int64           `json:"interest_id"`
-	InterestName     string          `json:"interest_name,omitempty"`
-	InterestSlug     string          `json:"interest_slug,omitempty"`
-	Score1           *int            `json:"score1,omitempty"`
-	Score1Reason     string          `json:"score1_reason,omitempty"`
-	Score2           *int            `json:"score2,omitempty"`
-	Score2Reason     string          `json:"score2_reason,omitempty"`
-	AverageScore     float64         `json:"average_score"`
-	ThresholdApplied int             `json:"threshold_applied"`
-	Selected         bool            `json:"selected"`
-	ZhTitle          string          `json:"zh_title,omitempty"`
-	ZhSummary        string          `json:"zh_summary,omitempty"`
-	SelectionReason  string          `json:"selection_reason,omitempty"`
-	LastError        string          `json:"last_error,omitempty"`
-	Status           SelectionStatus `json:"status"`
-	CreatedAt        time.Time       `json:"created_at"`
-	UpdatedAt        time.Time       `json:"updated_at"`
+	ID               int64                 `json:"id"`
+	MaterialID       int64                 `json:"material_id"`
+	InterestID       int64                 `json:"interest_id"`
+	InterestName     string                `json:"interest_name,omitempty"`
+	InterestSlug     string                `json:"interest_slug,omitempty"`
+	Score1           *int                  `json:"score1,omitempty"`
+	Score1Reason     string                `json:"score1_reason,omitempty"`
+	Score2           *int                  `json:"score2,omitempty"`
+	Score2Reason     string                `json:"score2_reason,omitempty"`
+	AverageScore     float64               `json:"average_score"`
+	ThresholdApplied int                   `json:"threshold_applied"`
+	Selected         bool                  `json:"selected"`
+	ZhTitle          string                `json:"zh_title,omitempty"`
+	ZhSummary        string                `json:"zh_summary,omitempty"`
+	SelectionReason  string                `json:"selection_reason,omitempty"`
+	LastError        string                `json:"last_error,omitempty"`
+	Status           SelectionStatus       `json:"status"`
+	ManualLocked     bool                  `json:"manual_locked"`
+	ManualDecision   ManualSelectionAction `json:"manual_decision,omitempty"`
+	ManualScore      *float64              `json:"manual_score,omitempty"`
+	ManualNote       string                `json:"manual_note,omitempty"`
+	ManualUpdatedAt  *time.Time            `json:"manual_updated_at,omitempty"`
+	CreatedAt        time.Time             `json:"created_at"`
+	UpdatedAt        time.Time             `json:"updated_at"`
 }
 
 // SelectedCard is the presentation model for one 精选 card on the homepage and 关注领域 page.
@@ -273,13 +278,14 @@ type SelectedCard struct {
 }
 
 // MaterialDiagnostic aggregates a single 资料 with its 预筛 verdicts, dual raw scores,
-// embedding/event grouping info, and model cost ledger.
+// embedding/event grouping info, 人工修正 logs, and model cost ledger.
 type MaterialDiagnostic struct {
 	Material       Material               `json:"material"`
 	Embedding      *MaterialEmbeddingInfo `json:"embedding,omitempty"`
 	EventGrouping  *MaterialEventGrouping `json:"event_grouping,omitempty"`
 	Prescreens     []PrescreenRecord      `json:"prescreens"`
 	Selections     []MaterialSelection    `json:"selections"`
+	CorrectionLogs []ManualCorrectionLog  `json:"correction_logs"`
 	UsageLogs      []ModelUsageLog        `json:"usage_logs"`
 	TotalCostUSD   float64                `json:"total_cost_usd"`
 	TotalInputTok  int64                  `json:"total_input_tokens"`

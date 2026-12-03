@@ -418,7 +418,7 @@ func (p *Processor) processSingleHeatCandidate(
 		return outcomeContinue, err
 	}
 
-	if sel.Status == domain.SelectionStatusPending || sel.Status == domain.SelectionStatusScored {
+	if !sel.ManualLocked && (sel.Status == domain.SelectionStatusPending || sel.Status == domain.SelectionStatusScored) {
 		deduped, checkErr := p.dedupSelectionIfEventAlreadySelected(
 			ctx, cand.EventID, repMat.ID, cand.Interest.ID,
 			"同一事件在本关注领域已有精选", summary,
@@ -543,6 +543,9 @@ func (p *Processor) processCrossDomainSelection(
 	sel domain.MaterialSelection,
 	summary *domain.PipelineRunSummary,
 ) stepOutcome {
+	if sel.ManualLocked {
+		return outcomeContinue
+	}
 	if sel.Status == domain.SelectionStatusPending || sel.Status == domain.SelectionStatusScored {
 		deduped, err := p.dedupSelectionIfEventAlreadySelected(
 			ctx, eventID, repMat.ID, target.ID,
@@ -739,7 +742,7 @@ func countUniqueSources(members []store.HeatEventMember) int {
 
 func hasUnreviewedMembers(members []store.HeatEventMember) bool {
 	for _, m := range members {
-		if !m.Reviewed {
+		if !m.Reviewed && !m.ManualLocked {
 			return true
 		}
 	}

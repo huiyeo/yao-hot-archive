@@ -343,6 +343,37 @@ CREATE TABLE IF NOT EXISTS event_cross_domain_checks (
 );
 `,
 	},
+	{
+		version: 6,
+		name:    "manual_corrections_and_locks",
+		sql: `
+ALTER TABLE material_selections ADD COLUMN manual_locked INTEGER NOT NULL DEFAULT 0 CHECK (manual_locked IN (0, 1));
+ALTER TABLE material_selections ADD COLUMN manual_decision TEXT NOT NULL DEFAULT '' CHECK (manual_decision IN ('', 'score', 'force_select', 'force_exclude'));
+ALTER TABLE material_selections ADD COLUMN manual_score REAL;
+ALTER TABLE material_selections ADD COLUMN manual_note TEXT NOT NULL DEFAULT '';
+ALTER TABLE material_selections ADD COLUMN manual_updated_at TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE event_materials ADD COLUMN manual_locked INTEGER NOT NULL DEFAULT 0 CHECK (manual_locked IN (0, 1));
+ALTER TABLE event_materials ADD COLUMN manual_note TEXT NOT NULL DEFAULT '';
+ALTER TABLE event_materials ADD COLUMN manual_updated_at TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS manual_correction_logs (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	target_type TEXT    NOT NULL CHECK (target_type IN ('selection', 'event_grouping')),
+	action      TEXT    NOT NULL,
+	material_id INTEGER REFERENCES materials(id) ON DELETE CASCADE,
+	interest_id INTEGER REFERENCES interests(id) ON DELETE SET NULL,
+	event_id    INTEGER REFERENCES events(id) ON DELETE SET NULL,
+	detail      TEXT    NOT NULL DEFAULT '',
+	note        TEXT    NOT NULL DEFAULT '',
+	created_at  TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_manual_correction_logs_material
+	ON manual_correction_logs(material_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_manual_correction_logs_event
+	ON manual_correction_logs(event_id, id DESC);
+`,
+	},
 }
 
 func runMigrations(ctx context.Context, db *sql.DB, now time.Time) error {

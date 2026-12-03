@@ -10,7 +10,6 @@ import (
 
 	"github.com/huiyeo/yao-hot/internal/clock"
 	"github.com/huiyeo/yao-hot/internal/domain"
-	"github.com/huiyeo/yao-hot/internal/vector"
 )
 
 // HeatQualification tracks a global 事件 that reached a 热度驱动 关注领域's 48-hour independent 信源 minimum.
@@ -27,15 +26,16 @@ type HeatQualification struct {
 // HeatEventMember represents a bounded projection of one 资料 attached to a global 事件
 // from a 信源 mounted to the evaluated 热度驱动 关注领域 within the 48-hour window (ADR-0003).
 type HeatEventMember struct {
-	MaterialID  int64
-	SourceID    int64
-	SourceTier  domain.SourceTier
-	Title       string
-	BodyExcerpt string
-	BodyRuneLen int
-	OccurredAt  time.Time
-	Reviewed    bool
-	Relation    domain.EventRelation
+	MaterialID   int64
+	SourceID     int64
+	SourceTier   domain.SourceTier
+	Title        string
+	BodyExcerpt  string
+	BodyRuneLen  int
+	OccurredAt   time.Time
+	Reviewed     bool
+	ManualLocked bool
+	Relation     domain.EventRelation
 }
 
 // HeatQualificationCandidate pairs a global 事件 with a 热度驱动 关注领域 that either newly meets
@@ -259,7 +259,7 @@ LEFT JOIN material_selections sel
 WHERE q.interest_id = ?
   AND (
     sel.id IS NULL
-    OR sel.status IN ('pending', 'scored')
+    OR (sel.manual_locked = 0 AND sel.status IN ('pending', 'scored'))
     OR (sel.status = 'selected' AND q.cross_domain_checked = 0)
   )
 ORDER BY q.event_id ASC`, it.ID)
@@ -344,7 +344,7 @@ func (s *Store) ListHeatEventMembers48h(ctx context.Context, eventID, interestID
 
 	rows, err := s.db.QueryContext(ctx, `
 SELECT m.id, m.source_id, src.tier, m.title, substr(m.body, 1, 2000), length(trim(m.body)),
-       em.occurred_at, em.reviewed, em.relation
+       em.occurred_at, em.reviewed, em.manual_locked, em.relation
 FROM event_materials em
 JOIN materials m ON m.id = em.material_id
 JOIN sources src ON src.id = m.source_id
@@ -360,15 +360,16 @@ ORDER BY em.occurred_at ASC, m.id ASC`, interestID, eventID, sqlCutoff)
 	var out []HeatEventMember
 	for rows.Next() {
 		var (
-			m           HeatEventMember
-			tierInt     int
-			occStr      string
-			reviewedInt int
-			relStr      string
+			m               HeatEventMember
+			tierInt         int
+			occStr          string
+			reviewedInt     int
+			manualLockedInt int
+			relStr          string
 		)
 		if err := rows.Scan(
 			&m.MaterialID, &m.SourceID, &tierInt, &m.Title, &m.BodyExcerpt, &m.BodyRuneLen,
-			&occStr, &reviewedInt, &relStr,
+			&occStr, &reviewedInt, &manualLockedInt, &relStr,
 		); err != nil {
 			return nil, err
 		}
@@ -383,6 +384,7 @@ ORDER BY em.occurred_at ASC, m.id ASC`, interestID, eventID, sqlCutoff)
 		m.SourceTier = domain.SourceTier(tierInt)
 		m.OccurredAt = occ
 		m.Reviewed = reviewedInt != 0
+		m.ManualLocked = manualLockedInt != 0
 		m.Relation = domain.EventRelation(relStr)
 		out = append(out, m)
 	}
@@ -403,7 +405,6 @@ func (s *Store) ApplyHeatEventMemberReview(
 	allowTextUpdate bool,
 	now time.Time,
 ) error {
-	nowTS := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin member review tx: %w", err)
@@ -414,7 +415,7 @@ func (s *Store) ApplyHeatEventMemberReview(
 		if _, err := tx.ExecContext(ctx, `
 UPDATE event_materials
 SET event_id = NULL, relation = 'ROUNDUP', reviewed = 1, reason = ?
-WHERE material_id = ? AND event_id = ?`,
+WHERE material_id = ? AND event_id = ? AND manual_locked = 0`,
 			reviewReasonOrDefault(reason, "归组模型复核：多事件综合稿，移出单事件"), matID, eventID,
 		); err != nil {
 			return fmt.Errorf("mark roundup member %d: %w", matID, err)
@@ -431,129 +432,16 @@ WHERE material_id = ? AND event_id = ?`,
 		if _, err := tx.ExecContext(ctx, `
 UPDATE event_materials
 SET reviewed = 1
-WHERE material_id = ? AND event_id = ?`, matID, eventID); err != nil {
+WHERE material_id = ? AND event_id = ? AND manual_locked = 0`, matID, eventID); err != nil {
 			return fmt.Errorf("mark kept member %d reviewed: %w", matID, err)
 		}
 	}
 
-	var (
-		seedID   sql.NullInt64
-		firstStr string
-		lastStr  string
-	)
-	if err := tx.QueryRowContext(ctx, `
-SELECT
-  (SELECT material_id FROM event_materials WHERE event_id = ? ORDER BY occurred_at ASC, material_id ASC LIMIT 1),
-  COALESCE(MIN(occurred_at), ''),
-  COALESCE(MAX(occurred_at), '')
-FROM event_materials
-WHERE event_id = ?`, eventID, eventID).Scan(&seedID, &firstStr, &lastStr); err != nil {
-		return fmt.Errorf("recompute event %d bounds: %w", eventID, err)
-	}
-
-	var (
-		embModel string
-		embBlob  []byte
-		embDims  int
-		embCount int
-	)
-	embRows, err := tx.QueryContext(ctx, `
-SELECT me.model, me.vector
-FROM event_materials em
-JOIN material_embeddings me ON me.material_id = em.material_id
-WHERE em.event_id = ?
-ORDER BY em.occurred_at DESC, em.material_id DESC`, eventID)
-	if err != nil {
-		return fmt.Errorf("load kept embeddings for event %d: %w", eventID, err)
-	}
-	var vecs [][]float32
-	for embRows.Next() {
-		var (
-			m    string
-			blob []byte
-		)
-		if err := embRows.Scan(&m, &blob); err != nil {
-			embRows.Close()
-			return err
-		}
-		if m == "" || len(blob) == 0 {
-			continue
-		}
-		if embModel == "" {
-			embModel = m
-		}
-		if m != embModel {
-			continue
-		}
-		if v, decErr := vector.DecodeFloat32s(blob); decErr == nil && len(v) > 0 {
-			vecs = append(vecs, v)
-		}
-	}
-	embRows.Close()
-	if len(vecs) > 0 {
-		if centroid := vector.AverageVectors(vecs); len(centroid) > 0 {
-			embBlob = vector.EncodeFloat32s(centroid)
-			embDims = len(centroid)
-			embCount = len(vecs)
-		}
-	} else {
-		embModel = ""
-	}
-
-	var curTitle, curSummary, curFirst, curLast string
-	var curSeed sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `
-SELECT title, summary, seed_material_id, first_seen_at, last_activity_at
-FROM events WHERE id = ?`, eventID).Scan(&curTitle, &curSummary, &curSeed, &curFirst, &curLast); err != nil {
-		return fmt.Errorf("load event %d for review update: %w", eventID, err)
-	}
-
-	nextTitle := curTitle
-	nextSummary := curSummary
-	if allowTextUpdate {
-		if t := strings.TrimSpace(eventTitle); t != "" {
-			nextTitle = t
-		}
-		if s := strings.TrimSpace(eventSummary); s != "" {
-			nextSummary = s
-		}
-	}
-
-	nextSeed := curSeed
-	if curSeed.Valid {
-		var stillMember int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM event_materials WHERE event_id = ? AND material_id = ?`, eventID, curSeed.Int64).Scan(&stillMember); err != nil {
-			return err
-		}
-		if stillMember == 0 {
-			nextSeed = seedID
-		}
-	} else {
-		nextSeed = seedID
-	}
-	nextFirst := curFirst
-	if firstStr != "" {
-		nextFirst = firstStr
-	}
-	nextLast := curLast
-	if lastStr != "" {
-		nextLast = lastStr
-	}
-
-	if _, err := tx.ExecContext(ctx, `
-UPDATE events
-SET title = ?, summary = ?, seed_material_id = ?,
-    embedding_model = ?, embedding_dims = ?, embedding_vector = ?, embedding_count = ?,
-    first_seen_at = ?, last_activity_at = ?, updated_at = ?
-WHERE id = ?`,
-		nextTitle, nextSummary, nextSeed,
-		embModel, embDims, embBlob, embCount,
-		nextFirst, nextLast, nowTS, eventID,
-	); err != nil {
-		return fmt.Errorf("update event %d after member review: %w", eventID, err)
-	}
-
-	if _, _, err := updateEventHeatTx(ctx, tx, eventID, now, true); err != nil {
+	if _, err := reconcileEventStateTx(ctx, tx, eventID, now, eventReconcileOptions{
+		AllowTextUpdate: allowTextUpdate,
+		Title:           eventTitle,
+		Summary:         eventSummary,
+	}); err != nil {
 		return err
 	}
 
@@ -565,19 +453,15 @@ WHERE id = ?`,
 
 func detachMemberToStandaloneEventTx(ctx context.Context, tx *sql.Tx, oldEventID, matID int64, reason string, now time.Time) error {
 	var (
-		title    string
-		body     string
-		occStr   string
-		embModel sql.NullString
-		embDims  sql.NullInt64
-		embBlob  []byte
+		title  string
+		body   string
+		occStr string
 	)
 	err := tx.QueryRowContext(ctx, `
-SELECT m.title, m.body, em.occurred_at, me.model, me.dims, me.vector
+SELECT m.title, m.body, em.occurred_at
 FROM event_materials em
 JOIN materials m ON m.id = em.material_id
-LEFT JOIN material_embeddings me ON me.material_id = m.id
-WHERE em.material_id = ? AND em.event_id = ?`, matID, oldEventID).Scan(&title, &body, &occStr, &embModel, &embDims, &embBlob)
+WHERE em.material_id = ? AND em.event_id = ? AND em.manual_locked = 0`, matID, oldEventID).Scan(&title, &body, &occStr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -585,32 +469,7 @@ WHERE em.material_id = ? AND em.event_id = ?`, matID, oldEventID).Scan(&title, &
 		return fmt.Errorf("load detached member %d: %w", matID, err)
 	}
 
-	nowTS := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
-	modelStr := ""
-	dims := 0
-	embCount := 0
-	if embModel.Valid && embModel.String != "" && len(embBlob) > 0 {
-		modelStr = embModel.String
-		dims = int(embDims.Int64)
-		embCount = 1
-	} else {
-		embBlob = nil
-	}
-
-	res, err := tx.ExecContext(ctx, `
-INSERT INTO events (
-	title, summary, seed_material_id,
-	embedding_model, embedding_dims, embedding_vector, embedding_count,
-	heat, unique_sources, first_seen_at, last_activity_at, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)`,
-		strings.TrimSpace(title), excerptText(body, 160), matID,
-		modelStr, dims, embBlob, embCount,
-		occStr, occStr, nowTS, nowTS,
-	)
-	if err != nil {
-		return fmt.Errorf("create detached standalone event for material %d: %w", matID, err)
-	}
-	newEventID, err := res.LastInsertId()
+	newEventID, err := createStandaloneEventTx(ctx, tx, matID, title, excerptText(body, 160), occStr, now)
 	if err != nil {
 		return err
 	}
@@ -726,6 +585,10 @@ WHERE i.enabled = 1
     WHERE p.material_id = ? AND p.interest_id = i.id
   )
   AND NOT EXISTS (
+    SELECT 1 FROM material_selections sel_lock
+    WHERE sel_lock.material_id = ? AND sel_lock.interest_id = i.id AND sel_lock.manual_locked = 1
+  )
+  AND NOT EXISTS (
     SELECT 1
     FROM event_materials em
     JOIN material_selections sel ON sel.material_id = em.material_id
@@ -736,7 +599,7 @@ WHERE i.enabled = 1
   )
 ORDER BY i.id ASC`
 
-	rows, err := s.db.QueryContext(ctx, query, eventID, repMaterialID, eventID)
+	rows, err := s.db.QueryContext(ctx, query, eventID, repMaterialID, repMaterialID, eventID)
 	if err != nil {
 		return nil, fmt.Errorf("list cross-domain targets for event %d: %w", eventID, err)
 	}
@@ -836,6 +699,7 @@ JOIN materials m ON m.id = sel.material_id
 JOIN sources src ON src.id = m.source_id
 LEFT JOIN event_materials em ON em.material_id = sel.material_id
 WHERE sel.id > ?
+  AND sel.manual_locked = 0
   AND sel.status IN ('pending', 'scored')
   AND i.enabled = 1
   AND i.selection_mode = 'per_item'
@@ -853,18 +717,12 @@ LIMIT ?`, afterSelID, limit)
 	out := []PendingCrossDomainSelection{}
 	for rows.Next() {
 		var (
-			sel         domain.MaterialSelection
-			score1      sql.NullInt64
-			score2      sql.NullInt64
-			selectedInt int
-			statusStr   string
-			selCreated  string
-			selUpdated  string
+			selState selectionScanState
 
-			mat      domain.Material
-			tierInt  int
-			pubStr   string
-			colStr   string
+			mat     domain.Material
+			tierInt int
+			pubStr  string
+			colStr  string
 
 			it         domain.Interest
 			visStr     string
@@ -875,12 +733,7 @@ LIMIT ?`, afterSelID, limit)
 
 			eventID int64
 		)
-		if err := rows.Scan(
-			&sel.ID, &sel.MaterialID, &sel.InterestID, &sel.InterestName, &sel.InterestSlug,
-			&score1, &sel.Score1Reason, &score2, &sel.Score2Reason,
-			&sel.AverageScore, &sel.ThresholdApplied, &selectedInt,
-			&sel.ZhTitle, &sel.ZhSummary, &sel.SelectionReason, &sel.LastError, &statusStr,
-			&selCreated, &selUpdated,
+		dests := append(selState.dests(),
 			&mat.ID, &mat.SourceID, &mat.SourceName, &tierInt,
 			&mat.Title, &mat.URL, &mat.CanonicalURL, &mat.ContentFingerprint, &mat.Body,
 			&pubStr, &colStr,
@@ -888,21 +741,10 @@ LIMIT ?`, afterSelID, limit)
 			&it.ThresholdTier1, &it.ThresholdTier2, &it.ThresholdTier3, &it.HeatMinSources,
 			&enabledInt, &itCreated, &itUpdated,
 			&eventID,
-		); err != nil {
+		)
+		if err := rows.Scan(dests...); err != nil {
 			return nil, err
 		}
-		if score1.Valid {
-			v := int(score1.Int64)
-			sel.Score1 = &v
-		}
-		if score2.Valid {
-			v := int(score2.Int64)
-			sel.Score2 = &v
-		}
-		sel.Selected = selectedInt != 0
-		sel.Status = domain.SelectionStatus(statusStr)
-		sel.CreatedAt = parseTimestamp(selCreated)
-		sel.UpdatedAt = parseTimestamp(selUpdated)
 
 		mat.SourceTier = domain.SourceTier(tierInt)
 		mat.PublishedAt = parseTimestamp(pubStr)
@@ -918,7 +760,7 @@ LIMIT ?`, afterSelID, limit)
 		it.UpdatedAt = parseTimestamp(itUpdated)
 
 		out = append(out, PendingCrossDomainSelection{
-			Selection: sel,
+			Selection: selState.build(),
 			Material:  mat,
 			Interest:  it,
 			EventID:   eventID,

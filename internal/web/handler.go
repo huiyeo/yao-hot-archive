@@ -96,6 +96,13 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /admin/api/events/heat/refresh", s.requireOwnerAPI(s.handleRefreshHeatAPI))
 	s.mux.HandleFunc("GET /admin/api/diagnostics", s.requireOwnerAPI(s.handleListDiagnosticsAPI))
 	s.mux.HandleFunc("GET /admin/api/diagnostics/{id}", s.requireOwnerAPI(s.handleGetDiagnosticAPI))
+	s.mux.HandleFunc("GET /admin/api/events", s.requireOwnerAPI(s.handleListAdminEventsAPI))
+	s.mux.HandleFunc("POST /admin/api/corrections/selections", s.requireOwnerAPI(s.handleCorrectSelectionAPI))
+	s.mux.HandleFunc("POST /admin/api/corrections/selections/unlock", s.requireOwnerAPI(s.handleUnlockSelectionAPI))
+	s.mux.HandleFunc("POST /admin/api/corrections/events/move", s.requireOwnerAPI(s.handleMoveMaterialEventAPI))
+	s.mux.HandleFunc("POST /admin/api/corrections/events/merge", s.requireOwnerAPI(s.handleMergeEventsAPI))
+	s.mux.HandleFunc("POST /admin/api/corrections/events/split", s.requireOwnerAPI(s.handleSplitMaterialEventAPI))
+	s.mux.HandleFunc("POST /admin/api/corrections/events/unlock", s.requireOwnerAPI(s.handleUnlockEventGroupingAPI))
 
 	s.mux.HandleFunc("POST /api/push", s.handleExternalPushAPI)
 }
@@ -241,6 +248,8 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 
 func writeStoreError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, store.ErrInvalidOperation):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	case errors.Is(err, store.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 	case errors.Is(err, store.ErrConflict):

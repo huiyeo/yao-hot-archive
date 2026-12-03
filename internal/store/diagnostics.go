@@ -77,6 +77,10 @@ func (s *Store) buildMaterialDiagnostic(ctx context.Context, mat domain.Material
 	if err != nil {
 		return domain.MaterialDiagnostic{}, err
 	}
+	correctionLogs, err := s.ListCorrectionLogsForMaterial(ctx, mat.ID)
+	if err != nil {
+		return domain.MaterialDiagnostic{}, err
+	}
 	logs, err := s.ListUsageLogsForMaterial(ctx, mat.ID)
 	if err != nil {
 		return domain.MaterialDiagnostic{}, err
@@ -95,6 +99,7 @@ func (s *Store) buildMaterialDiagnostic(ctx context.Context, mat domain.Material
 		EventGrouping:  grouping,
 		Prescreens:     prescreens,
 		Selections:     selections,
+		CorrectionLogs: correctionLogs,
 		UsageLogs:      logs,
 		TotalCostUSD:   totalCost,
 		TotalInputTok:  totalIn,
@@ -140,6 +145,7 @@ sel.id, sel.material_id, sel.interest_id, i.name, i.slug,
 sel.score1, sel.score1_reason, sel.score2, sel.score2_reason,
 sel.average_score, sel.threshold_applied, sel.selected,
 sel.zh_title, sel.zh_summary, sel.selection_reason, sel.last_error, sel.status,
+sel.manual_locked, sel.manual_decision, sel.manual_score, sel.manual_note, sel.manual_updated_at,
 sel.created_at, sel.updated_at`
 
 // ListSelectionsForMaterial returns all scoring/selection records for one 资料.
@@ -210,36 +216,62 @@ ORDER BY u.id ASC`, materialID)
 	return out, rows.Err()
 }
 
+type selectionScanState struct {
+	rec              domain.MaterialSelection
+	score1           sql.NullInt64
+	score2           sql.NullInt64
+	selectedInt      int
+	statusStr        string
+	manualLockedInt  int
+	manualDecStr     string
+	manualScore      sql.NullFloat64
+	manualUpdatedStr string
+	createdStr       string
+	updatedStr       string
+}
+
+func (s *selectionScanState) dests() []any {
+	return []any{
+		&s.rec.ID, &s.rec.MaterialID, &s.rec.InterestID, &s.rec.InterestName, &s.rec.InterestSlug,
+		&s.score1, &s.rec.Score1Reason, &s.score2, &s.rec.Score2Reason,
+		&s.rec.AverageScore, &s.rec.ThresholdApplied, &s.selectedInt,
+		&s.rec.ZhTitle, &s.rec.ZhSummary, &s.rec.SelectionReason, &s.rec.LastError, &s.statusStr,
+		&s.manualLockedInt, &s.manualDecStr, &s.manualScore, &s.rec.ManualNote, &s.manualUpdatedStr,
+		&s.createdStr, &s.updatedStr,
+	}
+}
+
+func (s *selectionScanState) build() domain.MaterialSelection {
+	if s.score1.Valid {
+		v := int(s.score1.Int64)
+		s.rec.Score1 = &v
+	}
+	if s.score2.Valid {
+		v := int(s.score2.Int64)
+		s.rec.Score2 = &v
+	}
+	s.rec.Selected = s.selectedInt != 0
+	s.rec.Status = domain.SelectionStatus(s.statusStr)
+	s.rec.ManualLocked = s.manualLockedInt != 0
+	s.rec.ManualDecision = domain.ManualSelectionAction(s.manualDecStr)
+	if s.manualScore.Valid {
+		v := s.manualScore.Float64
+		s.rec.ManualScore = &v
+	}
+	if s.manualUpdatedStr != "" {
+		if t := parseTimestamp(s.manualUpdatedStr); !t.IsZero() {
+			s.rec.ManualUpdatedAt = &t
+		}
+	}
+	s.rec.CreatedAt = parseTimestamp(s.createdStr)
+	s.rec.UpdatedAt = parseTimestamp(s.updatedStr)
+	return s.rec
+}
+
 func scanMaterialSelection(row scannable) (domain.MaterialSelection, error) {
-	var (
-		rec         domain.MaterialSelection
-		score1      sql.NullInt64
-		score2      sql.NullInt64
-		selectedInt int
-		statusStr   string
-		createdStr  string
-		updatedStr  string
-	)
-	if err := row.Scan(
-		&rec.ID, &rec.MaterialID, &rec.InterestID, &rec.InterestName, &rec.InterestSlug,
-		&score1, &rec.Score1Reason, &score2, &rec.Score2Reason,
-		&rec.AverageScore, &rec.ThresholdApplied, &selectedInt,
-		&rec.ZhTitle, &rec.ZhSummary, &rec.SelectionReason, &rec.LastError, &statusStr,
-		&createdStr, &updatedStr,
-	); err != nil {
+	var st selectionScanState
+	if err := row.Scan(st.dests()...); err != nil {
 		return domain.MaterialSelection{}, err
 	}
-	if score1.Valid {
-		v := int(score1.Int64)
-		rec.Score1 = &v
-	}
-	if score2.Valid {
-		v := int(score2.Int64)
-		rec.Score2 = &v
-	}
-	rec.Selected = selectedInt != 0
-	rec.Status = domain.SelectionStatus(statusStr)
-	rec.CreatedAt = parseTimestamp(createdStr)
-	rec.UpdatedAt = parseTimestamp(updatedStr)
-	return rec, nil
+	return st.build(), nil
 }

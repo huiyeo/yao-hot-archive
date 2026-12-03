@@ -94,15 +94,18 @@ type MaterialEmbeddingInfo struct {
 
 // MaterialEventGrouping summarizes how a single 资料 was grouped into a global 事件.
 type MaterialEventGrouping struct {
-	MaterialID int64         `json:"material_id"`
-	EventID    *int64        `json:"event_id,omitempty"`
-	EventTitle string        `json:"event_title,omitempty"`
-	Relation   EventRelation `json:"relation"`
-	RecallMode RecallMode    `json:"recall_mode"`
-	Reviewed   bool          `json:"reviewed"`
-	Reason     string        `json:"reason,omitempty"`
-	OccurredAt time.Time     `json:"occurred_at"`
-	CreatedAt  time.Time     `json:"created_at"`
+	MaterialID      int64         `json:"material_id"`
+	EventID         *int64        `json:"event_id,omitempty"`
+	EventTitle      string        `json:"event_title,omitempty"`
+	Relation        EventRelation `json:"relation"`
+	RecallMode      RecallMode    `json:"recall_mode"`
+	Reviewed        bool          `json:"reviewed"`
+	Reason          string        `json:"reason,omitempty"`
+	ManualLocked    bool          `json:"manual_locked"`
+	ManualNote      string        `json:"manual_note,omitempty"`
+	ManualUpdatedAt *time.Time    `json:"manual_updated_at,omitempty"`
+	OccurredAt      time.Time     `json:"occurred_at"`
+	CreatedAt       time.Time     `json:"created_at"`
 }
 
 // EventCandidate represents a recent global 事件 passed to similarity recall and grouping models.
@@ -148,18 +151,18 @@ type HotEvent struct {
 
 // EventTimelineItem represents one associated 资料 on the 事件详情页 timeline.
 type EventTimelineItem struct {
-	MaterialID int64             `json:"material_id"`
-	Title      string            `json:"title"`
-	URL        string            `json:"url"`
-	Excerpt    string            `json:"excerpt"`
-	SourceID   int64             `json:"source_id"`
-	SourceName string            `json:"source_name"`
-	SourceTier SourceTier        `json:"source_tier"`
-	Relation   EventRelation     `json:"relation"`
-	Reason     string            `json:"reason,omitempty"`
-	Interests  []InterestSummary `json:"interests"`
-	PublishedAt time.Time        `json:"published_at"`
-	OccurredAt time.Time         `json:"occurred_at"`
+	MaterialID  int64             `json:"material_id"`
+	Title       string            `json:"title"`
+	URL         string            `json:"url"`
+	Excerpt     string            `json:"excerpt"`
+	SourceID    int64             `json:"source_id"`
+	SourceName  string            `json:"source_name"`
+	SourceTier  SourceTier        `json:"source_tier"`
+	Relation    EventRelation     `json:"relation"`
+	Reason      string            `json:"reason,omitempty"`
+	Interests   []InterestSummary `json:"interests"`
+	PublishedAt time.Time         `json:"published_at"`
+	OccurredAt  time.Time         `json:"occurred_at"`
 }
 
 // TimelineOrder controls the chronological direction of an 事件详情页 timeline.

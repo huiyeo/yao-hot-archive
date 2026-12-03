@@ -53,11 +53,23 @@ func (s *Server) handleDiagnosticsPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "load budget failed", http.StatusInternalServerError)
 		return
 	}
+	interests, err := s.store.ListInterests(r.Context(), false)
+	if err != nil {
+		http.Error(w, "load interests failed", http.StatusInternalServerError)
+		return
+	}
+	events, err := s.store.ListEventOptions(r.Context(), 200)
+	if err != nil {
+		http.Error(w, "load events failed", http.StatusInternalServerError)
+		return
+	}
 	s.tmpl.render(w, http.StatusOK, "diagnostics.html", map[string]any{
 		"PageTitle":   "内容诊断",
 		"ActiveNav":   "diagnostics",
 		"IsOwner":     true,
 		"Budget":      budget,
 		"Diagnostics": items,
+		"Interests":   interests,
+		"Events":      events,
 	})
 }

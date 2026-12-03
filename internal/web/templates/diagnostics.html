@@ -2,8 +2,8 @@
 <div style="display:flex;flex-direction:column;gap:16px;">
   <div class="card" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
     <div>
-      <h1 style="margin:0;font-size:20px;">内容诊断</h1>
-      <p class="muted" style="margin:4px 0 0;">查看每条资料的预筛结论、盲评两次原始分、门槛判定、中文写作结果与分步骤模型花费</p>
+      <h1 style="margin:0;font-size:20px;">内容诊断与人工修正</h1>
+      <p class="muted" style="margin:4px 0 0;">查看每条资料的预筛结论、盲评两次原始分、事件归属与花费，并对评分、精选状态及事件归属执行人工修正与锁定管理</p>
     </div>
     <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
       <span class="badge mono">{{.Budget.Month}} 累计 ${{printf "%.4f" .Budget.SpentUSD}} / ${{printf "%.2f" .Budget.MonthlyLimitUSD}}</span>
@@ -16,63 +16,98 @@
     </div>
   </div>
 
+  {{if ge (len .Events) 2}}
+  <div class="card">
+    <details class="edit-box" style="margin-top:0;" ontoggle="hydrateCorrectionSelects(this)">
+      <summary style="font-size:13px;font-weight:600;">合并两个事件（人工修正事件归属）</summary>
+      <form onsubmit="submitMergeEvents(event)" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;align-items:end;">
+        <div class="field" style="margin:0;">
+          <label>被合并事件（合并后移除）</label>
+          <select class="select" name="source_event_id" data-options="events" required></select>
+        </div>
+        <div class="field" style="margin:0;">
+          <label>目标主事件（保留）</label>
+          <select class="select" name="target_event_id" data-options="events" required></select>
+        </div>
+        <div class="field" style="margin:0;">
+          <label>修改备注（可选）</label>
+          <input class="input" type="text" name="note" placeholder="说明合并原因" />
+        </div>
+        <div>
+          <button class="btn btn-primary btn-sm" type="submit">合并事件并锁定</button>
+        </div>
+      </form>
+    </details>
+  </div>
+  {{end}}
+
   {{if .Diagnostics}}
     <div style="display:flex;flex-direction:column;gap:12px;">
-      {{range .Diagnostics}}
+      {{range $diag := .Diagnostics}}
         <article class="card" style="display:flex;flex-direction:column;gap:10px;">
           <div style="display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:8px;">
             <div style="min-width:0;flex:1;">
               <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:4px;">
-                <span class="badge mono">#{{.Material.ID}}</span>
-                <span class="badge">{{.Material.SourceName}}</span>
-                <span class="badge">{{.Material.SourceTier.Label}}</span>
-                {{range .Material.Interests}}
+                <span class="badge mono">#{{$diag.Material.ID}}</span>
+                <span class="badge">{{$diag.Material.SourceName}}</span>
+                <span class="badge">{{$diag.Material.SourceTier.Label}}</span>
+                {{range $diag.Material.Interests}}
                   <span class="badge {{if eq .Visibility "public"}}badge-public{{else}}badge-private{{end}}">{{.Name}}</span>
                 {{end}}
               </div>
               <h2 style="margin:0;font-size:16px;line-height:1.4;">
-                {{if .Material.URL}}
-                  <a href="{{.Material.URL}}" target="_blank" rel="noopener noreferrer" style="color:var(--ink);">{{.Material.Title}}</a>
+                {{if $diag.Material.URL}}
+                  <a href="{{$diag.Material.URL}}" target="_blank" rel="noopener noreferrer" style="color:var(--ink);">{{$diag.Material.Title}}</a>
                 {{else}}
-                  {{.Material.Title}}
+                  {{$diag.Material.Title}}
                 {{end}}
               </h2>
               <div class="muted mono" style="margin-top:2px;">
-                发布：{{.Material.PublishedAt.Format "2006-01-02 15:04"}} · 采集：{{.Material.CollectedAt.Format "2006-01-02 15:04"}}
+                发布：{{$diag.Material.PublishedAt.Format "2006-01-02 15:04"}} · 采集：{{$diag.Material.CollectedAt.Format "2006-01-02 15:04"}}
               </div>
             </div>
             <div style="text-align:right;">
-              <div class="mono" style="font-weight:600;font-size:14px;">花费 ${{printf "%.6f" .TotalCostUSD}}</div>
-              <div class="muted mono">Token：入 {{.TotalInputTok}} / 出 {{.TotalOutputTok}}</div>
+              <div class="mono" style="font-weight:600;font-size:14px;">花费 ${{printf "%.6f" $diag.TotalCostUSD}}</div>
+              <div class="muted mono">Token：入 {{$diag.TotalInputTok}} / 出 {{$diag.TotalOutputTok}}</div>
             </div>
           </div>
 
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;">
             <div style="padding:10px;border-radius:10px;background:var(--subtle);border:1px solid var(--border);">
-              <strong style="display:block;font-size:13px;margin-bottom:6px;">预筛结论 · 向量与事件归组</strong>
-              {{if .Embedding}}
+              <strong style="display:block;font-size:13px;margin-bottom:6px;">预筛结论 · 向量与事件归属</strong>
+              {{if $diag.Embedding}}
                 <div class="muted mono" style="margin-bottom:6px;">
-                  向量：{{.Embedding.Model}}（{{.Embedding.Dims}} 维）
+                  向量：{{$diag.Embedding.Model}}（{{$diag.Embedding.Dims}} 维）
                 </div>
               {{else}}
                 <div class="muted" style="margin-bottom:6px;">向量：未生成（自动退化为词面重合度）</div>
               {{end}}
-              {{if .EventGrouping}}
+              {{if $diag.EventGrouping}}
                 <div style="font-size:12px;margin-bottom:8px;">
-                  <span class="badge badge-accent">{{.EventGrouping.Relation.Label}}</span>
-                  <span class="badge mono">召回：{{.EventGrouping.RecallMode}}</span>
-                  {{if .EventGrouping.Reviewed}}<span class="badge badge-public">已复核</span>{{end}}
-                  {{if .EventGrouping.EventID}}
-                    <a href="/events/{{.EventGrouping.EventID}}" style="margin-left:4px;font-weight:600;">{{.EventGrouping.EventTitle}}</a>
+                  <span class="badge badge-accent">{{$diag.EventGrouping.Relation.Label}}</span>
+                  <span class="badge mono">召回：{{$diag.EventGrouping.RecallMode}}</span>
+                  {{if $diag.EventGrouping.Reviewed}}<span class="badge badge-public">已复核</span>{{end}}
+                  {{if $diag.EventGrouping.ManualLocked}}
+                    <span class="badge badge-rising">已人工修正锁定</span>
+                    <button class="btn btn-sm" type="button" style="margin-left:4px;" onclick="unlockEventGrouping({{$diag.Material.ID}}, false)">解除归属锁</button>
+                    <button class="btn btn-sm" type="button" style="margin-left:4px;" onclick="unlockEventGrouping({{$diag.Material.ID}}, true)">解除并重归组</button>
                   {{end}}
-                  {{if .EventGrouping.Reason}}
-                    <div class="muted" style="margin-top:2px;">{{.EventGrouping.Reason}}</div>
+                  {{if $diag.EventGrouping.EventID}}
+                    <a href="/events/{{$diag.EventGrouping.EventID}}" style="margin-left:4px;font-weight:600;">#{{$diag.EventGrouping.EventID}} {{$diag.EventGrouping.EventTitle}}</a>
+                  {{end}}
+                  {{if $diag.EventGrouping.Reason}}
+                    <div class="muted" style="margin-top:2px;">{{$diag.EventGrouping.Reason}}</div>
+                  {{end}}
+                  {{if $diag.EventGrouping.ManualUpdatedAt}}
+                    <div class="muted mono" style="margin-top:2px;">
+                      人工修正时间：{{$diag.EventGrouping.ManualUpdatedAt.Format "2006-01-02 15:04"}}{{if $diag.EventGrouping.ManualNote}} · 备注：{{$diag.EventGrouping.ManualNote}}{{end}}
+                    </div>
                   {{end}}
                 </div>
               {{end}}
-              {{if .Prescreens}}
+              {{if $diag.Prescreens}}
                 <div style="display:flex;flex-direction:column;gap:6px;font-size:12px;">
-                  {{range .Prescreens}}
+                  {{range $diag.Prescreens}}
                     <div>
                       <span class="badge {{if eq .Verdict "PASS"}}badge-public{{else if eq .Verdict "BLOCK"}}badge-danger{{else}}badge-accent{{end}}">{{.Verdict}}</span>
                       <strong>{{.InterestName}}</strong>
@@ -83,24 +118,74 @@
               {{else}}
                 <div class="muted">尚未预筛</div>
               {{end}}
+
+              <details class="edit-box" ontoggle="hydrateCorrectionSelects(this)">
+                <summary>人工修正事件归属（移入已有事件 / 拆分为独立事件）</summary>
+                <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px;">
+                  {{if $.Events}}
+                  <form onsubmit="submitMoveEvent(event, {{$diag.Material.ID}})" style="margin-top:0;padding-top:6px;">
+                    <div class="field">
+                      <label>移入已有事件</label>
+                      <select class="select" name="target_event_id" data-options="events" required></select>
+                    </div>
+                    <div class="field">
+                      <label>报道关系</label>
+                      <select class="select" name="relation">
+                        <option value="SAME_OCCURRENCE">同次报道</option>
+                        <option value="SAME_STORY">新进展</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label>备注（可选）</label>
+                      <input class="input" type="text" name="note" placeholder="填写人工修正说明" />
+                    </div>
+                    <button class="btn btn-primary btn-sm" type="submit">移入目标事件并锁定</button>
+                  </form>
+                  {{end}}
+                  <form onsubmit="submitSplitEvent(event, {{$diag.Material.ID}})" style="margin-top:0;padding-top:6px;">
+                    <div class="field">
+                      <label>拆分为独立新事件标题（留空则沿用原标题）</label>
+                      <input class="input" type="text" name="title" placeholder="可选新事件标题" />
+                    </div>
+                    <div class="field">
+                      <label>备注（可选）</label>
+                      <input class="input" type="text" name="note" placeholder="说明拆分原因" />
+                    </div>
+                    <button class="btn btn-sm" type="submit">拆分为独立新事件并锁定</button>
+                  </form>
+                </div>
+              </details>
             </div>
 
             <div style="padding:10px;border-radius:10px;background:var(--subtle);border:1px solid var(--border);">
               <strong style="display:block;font-size:13px;margin-bottom:6px;">盲评两次原始分与精选判定</strong>
-              {{if .Selections}}
+              {{if $diag.Selections}}
                 <div style="display:flex;flex-direction:column;gap:8px;font-size:12px;">
-                  {{range .Selections}}
+                  {{range $diag.Selections}}
                     <div style="padding-bottom:6px;border-bottom:1px dashed var(--border);">
                       <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
                         <strong>{{.InterestName}}</strong>
                         <span class="badge {{if .Selected}}badge-public{{else if or (eq .Status "rejected") (eq .Status "failed")}}badge-danger{{else}}badge-accent{{end}}">{{.Status.Label}}</span>
+                        {{if .ManualLocked}}
+                          <span class="badge badge-rising">已人工修正锁定</span>
+                          {{if .ManualDecision}}
+                            <span class="badge">{{.ManualDecision.Label}}</span>
+                          {{end}}
+                          <button class="btn btn-sm" type="button" onclick="unlockSelection({{$diag.Material.ID}}, {{.InterestID}}, false)">解除锁定</button>
+                          <button class="btn btn-sm" type="button" onclick="unlockSelection({{$diag.Material.ID}}, {{.InterestID}}, true)">解除并重评</button>
+                        {{end}}
                       </div>
                       <div class="mono" style="margin-top:4px;">
                         第一次：{{if .Score1}}{{.Score1}}{{else}}-{{end}} ·
                         第二次：{{if .Score2}}{{.Score2}}{{else}}-{{end}} ·
-                        均值：{{if and .Score1 .Score2}}{{printf "%.1f" .AverageScore}}{{else}}-{{end}} ·
+                        均值：{{if or (and .Score1 .Score2) .ManualScore}}{{printf "%.1f" .AverageScore}}{{else}}-{{end}} ·
                         门槛：{{if gt .ThresholdApplied 0}}{{.ThresholdApplied}}{{else}}-{{end}}
                       </div>
+                      {{if .ManualUpdatedAt}}
+                        <div class="muted mono" style="margin-top:2px;">
+                          人工修正时间：{{.ManualUpdatedAt.Format "2006-01-02 15:04"}}{{if .ManualNote}} · 备注：{{.ManualNote}}{{end}}
+                        </div>
+                      {{end}}
                       {{if .LastError}}
                         <div style="color:var(--danger);margin-top:2px;">异常：{{.LastError}}</div>
                       {{end}}
@@ -119,12 +204,57 @@
               {{else}}
                 <div class="muted">无评分记录</div>
               {{end}}
+
+              {{if $.Interests}}
+              <details class="edit-box" ontoggle="hydrateCorrectionSelects(this)">
+                <summary>人工修正评分与精选状态</summary>
+                <form onsubmit="submitSelectionCorrection(event, {{$diag.Material.ID}})">
+                  <div class="field">
+                    <label>目标关注领域</label>
+                    <select class="select" name="interest_id" data-options="interests" required></select>
+                  </div>
+                  <div class="field">
+                    <label>人工修正方式</label>
+                    <select class="select" name="action" required>
+                      <option value="score">修改分数（按门槛判定精选）</option>
+                      <option value="force_select">强制设为精选</option>
+                      <option value="force_exclude">强制排除出精选</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>评分（0–100，修改分数时必填，强制精选/排除时可选）</label>
+                    <input class="input" type="number" step="0.5" min="0" max="100" name="score" placeholder="例如 85" />
+                  </div>
+                  <div class="field">
+                    <label>修正备注（可选）</label>
+                    <input class="input" type="text" name="note" placeholder="说明本次人工修正原因" />
+                  </div>
+                  <button class="btn btn-primary btn-sm" type="submit">保存人工修正并锁定</button>
+                </form>
+              </details>
+              {{end}}
             </div>
           </div>
 
-          {{if .UsageLogs}}
+          {{if $diag.CorrectionLogs}}
+            <div style="padding:10px;border-radius:10px;background:var(--subtle);border:1px solid var(--border);">
+              <strong style="display:block;font-size:13px;margin-bottom:6px;">人工修正记录（共 {{len $diag.CorrectionLogs}} 条）</strong>
+              <div style="display:flex;flex-direction:column;gap:6px;font-size:12px;">
+                {{range $diag.CorrectionLogs}}
+                  <div style="display:flex;flex-wrap:wrap;align-items:baseline;gap:6px;">
+                    <span class="badge badge-rising">{{.ActionLabel}}</span>
+                    <span class="mono muted">{{.CreatedAt.Format "2006-01-02 15:04:05"}}</span>
+                    <span>{{.Detail}}</span>
+                    {{if .Note}}<span class="muted">（备注：{{.Note}}）</span>{{end}}
+                  </div>
+                {{end}}
+              </div>
+            </div>
+          {{end}}
+
+          {{if $diag.UsageLogs}}
             <details class="edit-box">
-              <summary>展开单条资料调用花费明细（共 {{len .UsageLogs}} 次）</summary>
+              <summary>展开单条资料调用花费明细（共 {{len $diag.UsageLogs}} 次）</summary>
               <div style="margin-top:8px;overflow-x:auto;">
                 <table style="width:100%;border-collapse:collapse;font-size:12px;">
                   <thead>
@@ -138,7 +268,7 @@
                     </tr>
                   </thead>
                   <tbody class="mono">
-                    {{range .UsageLogs}}
+                    {{range $diag.UsageLogs}}
                       <tr style="border-bottom:1px solid var(--border);">
                         <td style="padding:4px 6px;">{{.Step.Label}}</td>
                         <td style="padding:4px 6px;">{{if .InterestName}}{{.InterestName}}{{else}}多领域{{end}}</td>
@@ -160,4 +290,110 @@
     <div class="card"><p class="muted" style="margin:0;">暂无已采集资料可供诊断。</p></div>
   {{end}}
 </div>
+
+<template id="tpl-event-options">
+  {{range .Events}}
+    <option value="{{.ID}}">#{{.ID}} {{.Title}}（{{.ReportCount}} 篇 · 热度 {{printf "%.2f" .Heat}}）</option>
+  {{end}}
+</template>
+<template id="tpl-interest-options">
+  {{range .Interests}}
+    <option value="{{.ID}}">{{.Name}}（{{.Visibility.Label}} · {{.SelectionMode.Label}}）</option>
+  {{end}}
+</template>
+
+<script>
+  function hydrateCorrectionSelects(detailsEl) {
+    if (!detailsEl || !detailsEl.open) { return; }
+    detailsEl.querySelectorAll('select[data-options]').forEach(function (sel) {
+      if (sel.dataset.hydrated === '1') { return; }
+      var tplId = sel.dataset.options === 'events' ? 'tpl-event-options' : 'tpl-interest-options';
+      var tpl = document.getElementById(tplId);
+      if (tpl) {
+        sel.appendChild(tpl.content.cloneNode(true));
+        sel.dataset.hydrated = '1';
+      }
+    });
+  }
+
+  async function postCorrectionJSON(url, payload) {
+    var res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (res.ok) {
+      window.location.reload();
+      return;
+    }
+    var errText = res.status;
+    try {
+      var data = await res.json();
+      if (data && data.error) { errText = data.error; }
+    } catch (_) {}
+    alert('人工修正失败：' + errText);
+  }
+
+  function submitSelectionCorrection(ev, materialID) {
+    ev.preventDefault();
+    var fd = new FormData(ev.target);
+    var payload = {
+      material_id: materialID,
+      interest_id: Number(fd.get('interest_id')),
+      action: String(fd.get('action') || ''),
+      note: String(fd.get('note') || '')
+    };
+    var rawScore = String(fd.get('score') || '').trim();
+    if (rawScore !== '') {
+      payload.score = Number(rawScore);
+    }
+    postCorrectionJSON('/admin/api/corrections/selections', payload);
+  }
+
+  function unlockSelection(materialID, interestID, reprocess) {
+    postCorrectionJSON('/admin/api/corrections/selections/unlock', {
+      material_id: materialID,
+      interest_id: interestID,
+      reprocess: !!reprocess
+    });
+  }
+
+  function submitMoveEvent(ev, materialID) {
+    ev.preventDefault();
+    var fd = new FormData(ev.target);
+    postCorrectionJSON('/admin/api/corrections/events/move', {
+      material_id: materialID,
+      target_event_id: Number(fd.get('target_event_id')),
+      relation: String(fd.get('relation') || 'SAME_OCCURRENCE'),
+      note: String(fd.get('note') || '')
+    });
+  }
+
+  function submitSplitEvent(ev, materialID) {
+    ev.preventDefault();
+    var fd = new FormData(ev.target);
+    postCorrectionJSON('/admin/api/corrections/events/split', {
+      material_id: materialID,
+      title: String(fd.get('title') || ''),
+      note: String(fd.get('note') || '')
+    });
+  }
+
+  function submitMergeEvents(ev) {
+    ev.preventDefault();
+    var fd = new FormData(ev.target);
+    postCorrectionJSON('/admin/api/corrections/events/merge', {
+      source_event_id: Number(fd.get('source_event_id')),
+      target_event_id: Number(fd.get('target_event_id')),
+      note: String(fd.get('note') || '')
+    });
+  }
+
+  function unlockEventGrouping(materialID, reprocess) {
+    postCorrectionJSON('/admin/api/corrections/events/unlock', {
+      material_id: materialID,
+      reprocess: !!reprocess
+    });
+  }
+</script>
 {{end}}

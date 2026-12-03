@@ -205,7 +205,20 @@ perItemLoop:
 func (p *Processor) processMaterial(ctx context.Context, item store.PendingMaterial, summary *domain.PipelineRunSummary) (stepOutcome, error) {
 	mat := item.Material
 
-	// Stage 1: Prescreen any mounted enabled per_item interests that do not yet have a verdict.
+	// Load existing selections first so interests locked by 人工修正 are skipped before prescreening.
+	existingSelections, err := p.store.ListSelectionsForMaterial(ctx, mat.ID)
+	if err != nil {
+		return outcomeContinue, err
+	}
+	lockedInterests := make(map[int64]struct{}, len(existingSelections))
+	for _, sel := range existingSelections {
+		if sel.ManualLocked {
+			lockedInterests[sel.InterestID] = struct{}{}
+		}
+	}
+
+	// Stage 1: Prescreen any mounted enabled per_item interests that do not yet have a verdict
+	// and are not locked by 人工修正.
 	existingPrescreens, err := p.store.ListPrescreensForMaterial(ctx, mat.ID)
 	if err != nil {
 		return outcomeContinue, err
@@ -219,6 +232,9 @@ func (p *Processor) processMaterial(ctx context.Context, item store.PendingMater
 	interestByID := make(map[int64]domain.Interest, len(item.PerItemInterests))
 	for _, it := range item.PerItemInterests {
 		interestByID[it.ID] = it
+		if _, locked := lockedInterests[it.ID]; locked {
+			continue
+		}
 		if _, done := prescreenedSet[it.ID]; !done {
 			toPrescreen = append(toPrescreen, it)
 		}
@@ -249,15 +265,23 @@ func (p *Processor) processMaterial(ctx context.Context, item store.PendingMater
 		}
 	}
 
-	// Stage 2: Global event grouping for prescreen-passed materials (if event_group model is configured).
+	// Stage 2: Global event grouping for prescreen-passed unlocked materials (if event_group model is configured).
 	// On transient grouping failure, defer scoring/writing so the next pass retries grouping & dedup safely.
 	selections, err := p.store.ListSelectionsForMaterial(ctx, mat.ID)
 	if err != nil {
 		return outcomeContinue, err
 	}
 
+	hasUnlockedSelection := false
+	for _, sel := range selections {
+		if !sel.ManualLocked {
+			hasUnlockedSelection = true
+			break
+		}
+	}
+
 	var grouping *domain.MaterialEventGrouping
-	if len(selections) > 0 {
+	if hasUnlockedSelection {
 		var outcome stepOutcome
 		grouping, outcome, err = p.groupMaterialEvent(ctx, mat, summary)
 		if outcome != outcomeContinue {
@@ -270,6 +294,9 @@ func (p *Processor) processMaterial(ctx context.Context, item store.PendingMater
 
 	// Stage 3 & 4: Isolate each mounted interest so one failing interest never blocks sibling interests.
 	for _, sel := range selections {
+		if sel.ManualLocked {
+			continue
+		}
 		it, active := interestByID[sel.InterestID]
 		if !active {
 			continue
@@ -339,6 +366,9 @@ func (p *Processor) processSelection(
 	grouping *domain.MaterialEventGrouping,
 	summary *domain.PipelineRunSummary,
 ) stepOutcome {
+	if sel.ManualLocked {
+		return outcomeContinue
+	}
 	// Per-interest event deduplication:
 	// If this material is a SAME_OCCURRENCE of an event that already has a 精选 in this 关注领域,
 	// keep it attached to the global 事件 without producing a duplicate 精选 (including resumed 'scored' items).

@@ -14,8 +14,9 @@ import (
 
 // Common store errors returned across public repository boundaries.
 var (
-	ErrNotFound = errors.New("record not found")
-	ErrConflict = errors.New("record already exists")
+	ErrNotFound         = errors.New("record not found")
+	ErrConflict         = errors.New("record already exists")
+	ErrInvalidOperation = errors.New("invalid operation")
 )
 
 // Store manages the single SQLite WAL database for yao-hot.

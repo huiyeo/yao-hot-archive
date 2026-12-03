@@ -33,6 +33,12 @@ JOIN interests i ON i.id = si.interest_id
 WHERE m.id > ?
   AND i.enabled = 1
   AND i.selection_mode = 'per_item'
+  AND NOT EXISTS (
+    SELECT 1 FROM material_selections ms
+    WHERE ms.material_id = m.id
+      AND ms.interest_id = i.id
+      AND ms.manual_locked = 1
+  )
   AND (
     NOT EXISTS (
       SELECT 1 FROM material_prescreens p
@@ -42,6 +48,7 @@ WHERE m.id > ?
       SELECT 1 FROM material_selections sel
       WHERE sel.material_id = m.id
         AND sel.interest_id = i.id
+        AND sel.manual_locked = 0
         AND sel.status IN ('pending', 'scored')
     )
   )
@@ -129,10 +136,32 @@ func (s *Store) SavePrescreenResults(ctx context.Context, materialID int64, reco
 	return nil
 }
 
+func isSelectionManualLockedTx(ctx context.Context, tx *sql.Tx, materialID, interestID int64) (bool, error) {
+	var locked int
+	err := tx.QueryRowContext(ctx, `
+SELECT manual_locked FROM material_selections WHERE material_id = ? AND interest_id = ?`,
+		materialID, interestID,
+	).Scan(&locked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check selection manual lock (%d,%d): %w", materialID, interestID, err)
+	}
+	return locked != 0, nil
+}
+
 func savePrescreenRecordsTx(ctx context.Context, tx *sql.Tx, materialID int64, records []domain.PrescreenRecord, ts string) error {
 	for _, rec := range records {
 		if !rec.Verdict.Valid() {
 			return fmt.Errorf("invalid prescreen verdict %q", rec.Verdict)
+		}
+		locked, err := isSelectionManualLockedTx(ctx, tx, materialID, rec.InterestID)
+		if err != nil {
+			return err
+		}
+		if locked {
+			continue
 		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO material_prescreens (material_id, interest_id, verdict, reason, created_at)
@@ -175,6 +204,7 @@ WHERE sel.material_id = ? AND sel.interest_id = ?`, materialID, interestID)
 
 // SaveScoreAttempt persists either blind scoring attempt 1 or 2.
 // Once both scores exist, it applies the exact rule: score1 + score2 >= 2 * threshold.
+// Records locked by 人工修正 are never overwritten.
 func (s *Store) SaveScoreAttempt(
 	ctx context.Context,
 	materialID, interestID int64,
@@ -194,6 +224,15 @@ func (s *Store) SaveScoreAttempt(
 	}
 	defer tx.Rollback()
 
+	locked, err := isSelectionManualLockedTx(ctx, tx, materialID, interestID)
+	if err != nil {
+		return domain.MaterialSelection{}, err
+	}
+	if locked {
+		_ = tx.Rollback()
+		return s.GetSelection(ctx, materialID, interestID)
+	}
+
 	if _, err := tx.ExecContext(ctx, `
 INSERT OR IGNORE INTO material_selections (
 	material_id, interest_id, status, created_at, updated_at
@@ -207,7 +246,7 @@ INSERT OR IGNORE INTO material_selections (
 		if _, err := tx.ExecContext(ctx, `
 UPDATE material_selections
 SET score1 = ?, score1_reason = ?, updated_at = ?
-WHERE material_id = ? AND interest_id = ?`,
+WHERE material_id = ? AND interest_id = ? AND manual_locked = 0`,
 			score, reason, ts, materialID, interestID,
 		); err != nil {
 			return domain.MaterialSelection{}, fmt.Errorf("update score1: %w", err)
@@ -216,7 +255,7 @@ WHERE material_id = ? AND interest_id = ?`,
 		if _, err := tx.ExecContext(ctx, `
 UPDATE material_selections
 SET score2 = ?, score2_reason = ?, updated_at = ?
-WHERE material_id = ? AND interest_id = ?`,
+WHERE material_id = ? AND interest_id = ? AND manual_locked = 0`,
 			score, reason, ts, materialID, interestID,
 		); err != nil {
 			return domain.MaterialSelection{}, fmt.Errorf("update score2: %w", err)
@@ -241,7 +280,7 @@ SELECT score1, score2 FROM material_selections WHERE material_id = ? AND interes
 		if _, err := tx.ExecContext(ctx, `
 UPDATE material_selections
 SET average_score = ?, threshold_applied = ?, selected = 0, status = ?, updated_at = ?
-WHERE material_id = ? AND interest_id = ?`,
+WHERE material_id = ? AND interest_id = ? AND manual_locked = 0`,
 			avg, threshold, nextStatus, ts, materialID, interestID,
 		); err != nil {
 			return domain.MaterialSelection{}, fmt.Errorf("finalize score evaluation: %w", err)
@@ -256,6 +295,7 @@ WHERE material_id = ? AND interest_id = ?`,
 
 // SaveSelectionWriting stores the generated Chinese title, answer-first summary, and selection reason,
 // promoting the record to an active 精选 (selected=1, status='selected').
+// Records locked by 人工修正 are never overwritten.
 func (s *Store) SaveSelectionWriting(
 	ctx context.Context,
 	materialID, interestID int64,
@@ -266,7 +306,7 @@ func (s *Store) SaveSelectionWriting(
 	res, err := s.db.ExecContext(ctx, `
 UPDATE material_selections
 SET zh_title = ?, zh_summary = ?, selection_reason = ?, last_error = '', selected = 1, status = 'selected', updated_at = ?
-WHERE material_id = ? AND interest_id = ?`,
+WHERE material_id = ? AND interest_id = ? AND manual_locked = 0`,
 		zhTitle, zhSummary, selectionReason, ts, materialID, interestID,
 	)
 	if err != nil {
@@ -277,19 +317,21 @@ WHERE material_id = ? AND interest_id = ?`,
 		return domain.MaterialSelection{}, err
 	}
 	if affected == 0 {
-		return domain.MaterialSelection{}, ErrNotFound
+		// Return the existing locked selection untouched instead of failing or overwriting.
+		return s.GetSelection(ctx, materialID, interestID)
 	}
 	return s.GetSelection(ctx, materialID, interestID)
 }
 
 // RecordSelectionFailure transitions a (material_id, interest_id) selection to terminal 'failed' status
 // so invalid/poison-pill model outputs do not infinitely re-bill or starve newer materials.
+// Records locked by 人工修正 are never overwritten.
 func (s *Store) RecordSelectionFailure(ctx context.Context, materialID, interestID int64, errMsg string, now time.Time) error {
 	ts := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 	_, err := s.db.ExecContext(ctx, `
 UPDATE material_selections
 SET selected = 0, status = 'failed', last_error = ?, updated_at = ?
-WHERE material_id = ? AND interest_id = ?`,
+WHERE material_id = ? AND interest_id = ? AND manual_locked = 0`,
 		errMsg, ts, materialID, interestID,
 	)
 	if err != nil {
@@ -300,12 +342,13 @@ WHERE material_id = ? AND interest_id = ?`,
 
 // MarkSelectionDeduped transitions a pending (material_id, interest_id) selection to 'deduped'
 // when the same global 事件 already has a 精选 in this 关注领域 and the new 资料 is SAME_OCCURRENCE.
+// Records locked by 人工修正 are never overwritten.
 func (s *Store) MarkSelectionDeduped(ctx context.Context, materialID, interestID int64, reason string, now time.Time) error {
 	ts := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 	_, err := s.db.ExecContext(ctx, `
 UPDATE material_selections
 SET selected = 0, status = 'deduped', selection_reason = ?, last_error = '', updated_at = ?
-WHERE material_id = ? AND interest_id = ?`,
+WHERE material_id = ? AND interest_id = ? AND manual_locked = 0`,
 		reason, ts, materialID, interestID,
 	)
 	if err != nil {
