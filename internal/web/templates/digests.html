@@ -1,0 +1,73 @@
+{{define "content"}}
+<div class="board-stage">
+  <section class="card focus-banner">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+      <div>
+        <h1 style="margin:0;font-size:20px;">历史日报归档</h1>
+        <p class="muted" style="margin:4px 0 0;">按北京时间日期归档全部已出刊日报，点击任意日期查看分栏要闻。</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <a class="btn btn-sm" href="/digest">返回最新日报</a>
+        {{if .IsOwner}}
+          <button class="btn btn-primary btn-sm" type="button" onclick="generateTodayDigest(this, '{{.TodayDate}}')">手动生成今日日报</button>
+        {{end}}
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    {{if not .Archives}}
+      <div class="empty-col">
+        <p style="margin:0 0 6px;font-weight:600;">暂无历史日报归档</p>
+        <p class="muted" style="margin:0;">系统会在每天北京时间 08:00 自动出刊。</p>
+      </div>
+    {{else}}
+      <div class="selection-list">
+        {{range .Archives}}
+          <div class="selection-card" style="flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <a class="mono" href="/digest/{{.DigestDate}}" style="font-size:15px;font-weight:700;color:var(--ink);">{{.DigestDate}} 日报</a>
+              <span class="badge">{{.TriggerMode.Label}}</span>
+              {{if eq .TotalItems 0}}
+                <span class="badge">空期（0 条）</span>
+              {{else}}
+                <span class="badge badge-accent">{{.ColumnCount}} 个关注领域 · {{.TotalItems}} 条要闻</span>
+              {{end}}
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <span class="muted mono">出刊于 {{.GeneratedAt.Format "2006-01-02 15:04"}}</span>
+              <a class="btn btn-sm" href="/digest/{{.DigestDate}}">阅读本期 →</a>
+            </div>
+          </div>
+        {{end}}
+      </div>
+    {{end}}
+  </section>
+</div>
+
+{{if .IsOwner}}
+<script>
+async function generateTodayDigest(btn, dateStr) {
+  btn.disabled = true;
+  var prev = btn.textContent;
+  btn.textContent = '生成中…';
+  try {
+    var res = await fetch('/admin/api/digests/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ date: dateStr })
+    });
+    if (res.ok) {
+      window.location.href = '/digest/' + encodeURIComponent(dateStr);
+    } else {
+      var d = await res.json();
+      alert('生成日报失败：' + (d.error || res.status));
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prev;
+  }
+}
+</script>
+{{end}}
+{{end}}

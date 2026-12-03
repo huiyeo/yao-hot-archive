@@ -168,6 +168,7 @@
       </a>
       <nav class="nav">
         <a href="/" class="{{if eq .ActiveNav "home"}}active{{end}}">首页精选</a>
+        <a href="/digest" class="{{if eq .ActiveNav "digest"}}active{{end}}">每日日报</a>
         <a href="/materials" class="{{if eq .ActiveNav "materials"}}active{{end}}">全部资料</a>
         {{if .IsOwner}}
           <a href="/admin" class="{{if eq .ActiveNav "admin"}}active{{end}}">站主后台</a>

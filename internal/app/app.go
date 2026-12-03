@@ -69,7 +69,12 @@ func New(cfg Config) (*App, error) {
 		OnMaterialPersisted: proc.OnMaterialPersisted,
 		OnBatchInserted:     proc.Trigger,
 	})
-	scheduler := ingest.NewScheduler(st, collector, cfg.Clock, proc.Trigger)
+	scheduler := ingest.NewScheduler(st, collector, cfg.Clock, func() {
+		proc.Trigger()
+		tickCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, _ = st.EnsureDueDailyDigest(tickCtx, cfg.Clock.Now())
+	})
 	webServer, err := web.NewServer(st, authMgr, collector, proc, cfg.Clock)
 	if err != nil {
 		proc.Stop()

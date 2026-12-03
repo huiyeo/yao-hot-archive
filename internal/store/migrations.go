@@ -374,6 +374,42 @@ CREATE INDEX IF NOT EXISTS idx_manual_correction_logs_event
 	ON manual_correction_logs(event_id, id DESC);
 `,
 	},
+	{
+		version: 7,
+		name:    "daily_digests",
+		sql: `
+CREATE TABLE IF NOT EXISTS daily_digests (
+	digest_date  TEXT PRIMARY KEY,
+	period_start TEXT NOT NULL,
+	period_end   TEXT NOT NULL,
+	trigger_mode TEXT NOT NULL DEFAULT 'scheduled' CHECK (trigger_mode IN ('scheduled', 'manual')),
+	generated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS daily_digest_items (
+	id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+	digest_date           TEXT    NOT NULL REFERENCES daily_digests(digest_date) ON DELETE CASCADE,
+	scope                 TEXT    NOT NULL CHECK (scope IN ('owner', 'public')),
+	interest_id           INTEGER NOT NULL REFERENCES interests(id) ON DELETE CASCADE,
+	event_id              INTEGER REFERENCES events(id) ON DELETE SET NULL,
+	material_id           INTEGER NOT NULL REFERENCES materials(id) ON DELETE CASCADE,
+	selection_id          INTEGER REFERENCES material_selections(id) ON DELETE SET NULL,
+	score                 REAL    NOT NULL DEFAULT 0,
+	zh_title              TEXT    NOT NULL DEFAULT '',
+	zh_summary            TEXT    NOT NULL DEFAULT '',
+	selection_reason      TEXT    NOT NULL DEFAULT '',
+	is_follow_up          INTEGER NOT NULL DEFAULT 0 CHECK (is_follow_up IN (0, 1)),
+	follow_up_material_id INTEGER REFERENCES materials(id) ON DELETE SET NULL,
+	follow_up_title       TEXT    NOT NULL DEFAULT '',
+	rank_in_interest      INTEGER NOT NULL DEFAULT 1,
+	created_at            TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_daily_digest_items_lookup
+	ON daily_digest_items(digest_date, scope, interest_id, rank_in_interest);
+CREATE INDEX IF NOT EXISTS idx_daily_digest_items_event
+	ON daily_digest_items(scope, event_id, digest_date);
+`,
+	},
 }
 
 func runMigrations(ctx context.Context, db *sql.DB, now time.Time) error {

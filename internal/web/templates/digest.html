@@ -1,0 +1,150 @@
+{{define "content"}}
+<div class="board-stage">
+  <section class="card focus-banner">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h1 style="margin:0;font-size:20px;">每日日报{{if .HasDigest}} · <span class="mono">{{.Digest.DigestDate}}</span>{{end}}</h1>
+          {{if .HasDigest}}
+            <span class="badge">{{.Digest.TriggerMode.Label}}</span>
+            {{if .IsOwner}}
+              <span class="badge badge-private">站主完整版（公开 + 私密）</span>
+            {{else}}
+              <span class="badge badge-public">访客公开版</span>
+            {{end}}
+          {{end}}
+        </div>
+        <p class="muted" style="margin:4px 0 0;">
+          每天北京时间 08:00 自动出刊，纯规则编排（零模型调用），每个事件仅归入得分最高的关注领域栏目。
+          {{if .HasDigest}}
+            · 统计窗口：<span class="mono">{{.Digest.PeriodStart.Format "01-02 15:04"}} ~ {{.Digest.PeriodEnd.Format "01-02 15:04"}}</span>
+          {{end}}
+        </p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <a class="btn btn-sm" href="/digests">历史归档（{{len .Archives}} 期）</a>
+        {{if .IsOwner}}
+          <button class="btn btn-primary btn-sm" type="button" onclick="generateDigestForDate(this, '{{if .ActiveDate}}{{.ActiveDate}}{{else}}{{.TodayDate}}{{end}}')">
+            {{if .HasDigest}}重生成本期日报{{else}}手动生成今日日报{{end}}
+          </button>
+        {{end}}
+      </div>
+    </div>
+
+    {{if .Archives}}
+      <div class="interest-pills" style="margin-top:12px;">
+        {{range .Archives}}
+          <a class="pill {{if eq .DigestDate $.ActiveDate}}pill-active{{end}}" href="/digest/{{.DigestDate}}">
+            <span class="mono">{{.DigestDate}}</span>
+            <span class="muted">({{.TotalItems}})</span>
+          </a>
+        {{end}}
+      </div>
+    {{end}}
+  </section>
+
+  {{if not .HasDigest}}
+    <section class="card empty-col">
+      <p style="margin:0 0 6px;font-weight:600;">暂未生成任何日报</p>
+      <p class="muted" style="margin:0;">系统将在每天北京时间 08:00 自动生成当日日报。</p>
+    </section>
+  {{else if eq .Digest.TotalItems 0}}
+    <section class="card empty-col">
+      {{if .IsOwner}}
+        <p style="margin:0 0 6px;font-weight:600;">本期日报暂无新入选要闻</p>
+        <p class="muted" style="margin:0;">统计窗口内暂无新入选精选或事件新进展（{{.Digest.DigestDate}}）。</p>
+      {{else}}
+        <p style="margin:0 0 6px;font-weight:600;">本期暂无公开要闻</p>
+        <p class="muted" style="margin:0;">{{.Digest.DigestDate}} 所有公开关注领域均无新入选要闻，欢迎浏览历史日报归档。</p>
+      {{end}}
+    </section>
+  {{else}}
+    <section class="bento-grid">
+      {{range .Digest.Columns}}
+        <div class="card bento-column">
+          <div class="column-head">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <h2 style="margin:0;font-size:17px;">
+                <a href="/interests/{{.InterestSlug}}" style="color:var(--ink);">{{.InterestName}}</a>
+              </h2>
+              {{if eq .InterestVisibility "public"}}
+                <span class="badge badge-public">公开</span>
+              {{else}}
+                <span class="badge badge-private">私密</span>
+              {{end}}
+              <span class="badge">{{len .Items}} 条</span>
+            </div>
+            <a class="muted" href="/interests/{{.InterestSlug}}">查看专栏 →</a>
+          </div>
+
+          <div class="selection-list">
+            {{range .Items}}
+              <article class="selection-card">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span class="badge badge-score mono">{{printf "%.1f" .Score}} 分</span>
+                    {{if .IsFollowUp}}
+                      <span class="badge badge-rising">新进展跟进</span>
+                    {{end}}
+                    <span class="muted">{{.SourceName}}</span>
+                  </div>
+                  <span class="muted mono">{{.PublishedAt.Format "01-02 15:04"}}</span>
+                </div>
+
+                <h3 class="selection-title">
+                  <a href="{{.URL}}" target="_blank" rel="noopener noreferrer" style="color:var(--ink);">{{.DisplayTitle}}</a>
+                </h3>
+
+                {{if .ZhSummary}}
+                  <p class="selection-summary">{{.ZhSummary}}</p>
+                {{end}}
+
+                {{if and .IsFollowUp .FollowUpTitle}}
+                  <div class="reason-box">
+                    <strong>最新进展：</strong>{{.FollowUpTitle}}
+                  </div>
+                {{end}}
+
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;">
+                  {{if gt .EventID 0}}
+                    <a href="/events/{{.EventID}}">所属事件：{{if .EventTitle}}{{.EventTitle}}{{else}}事件 #{{.EventID}}{{end}} →</a>
+                  {{else}}
+                    <span class="muted">单篇精选</span>
+                  {{end}}
+                  <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">原文链接 ↗</a>
+                </div>
+              </article>
+            {{end}}
+          </div>
+        </div>
+      {{end}}
+    </section>
+  {{end}}
+</div>
+
+{{if .IsOwner}}
+<script>
+async function generateDigestForDate(btn, dateStr) {
+  btn.disabled = true;
+  var prev = btn.textContent;
+  btn.textContent = '生成中…';
+  try {
+    var res = await fetch('/admin/api/digests/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ date: dateStr })
+    });
+    if (res.ok) {
+      window.location.href = '/digest/' + encodeURIComponent(dateStr);
+    } else {
+      var d = await res.json();
+      alert('生成日报失败：' + (d.error || res.status));
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prev;
+  }
+}
+</script>
+{{end}}
+{{end}}

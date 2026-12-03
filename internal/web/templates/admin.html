@@ -13,6 +13,7 @@
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <a class="btn btn-sm" href="/admin/diagnostics">查看内容诊断</a>
+        <button class="btn btn-sm" type="button" onclick="generateDailyDigest(this)">手动生成/重生成今日日报</button>
         <button class="btn btn-sm" type="button" onclick="refreshEventHeat(this)">刷新热度快照</button>
         <button class="btn btn-primary btn-sm" type="button" onclick="runPipelineQueue(this)">立即处理待评队列</button>
       </div>
@@ -654,6 +655,27 @@
         alert('已评估 ' + d.evaluated_events + ' 个事件，记录 ' + d.snapshots_recorded + ' 条热度快照');
       } else {
         alert('刷新热度失败：' + (d.error || res.status));
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  }
+  async function generateDailyDigest(btn) {
+    btn.disabled = true;
+    var orig = btn.textContent;
+    btn.textContent = '生成中…';
+    try {
+      var res = await fetch('/admin/api/digests/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      var d = await res.json();
+      if (res.ok) {
+        alert('已生成 ' + d.digest_date + ' 日报（共 ' + d.total_items + ' 条要闻）');
+      } else {
+        alert('生成日报失败：' + (d.error || res.status));
       }
     } finally {
       btn.disabled = false;
