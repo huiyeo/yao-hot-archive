@@ -211,6 +211,22 @@ type Material struct {
 	Interests          []InterestSummary `json:"interests"`
 }
 
+// MaterialExpiryAge is the 72-hour window after which an unprocessed 资料 becomes 过期资料.
+const MaterialExpiryAge = 72 * time.Hour
+
+// IsExpiredAt reports whether this 资料 is 过期资料: already marked, or past the 72-hour window
+// since collection. 付费模型调用 must consult it at the moment of spending, so the guarantee
+// does not depend on the background expiry sweep having run first.
+func (m Material) IsExpiredAt(now time.Time) bool {
+	if m.ExpiredAt != nil {
+		return true
+	}
+	if m.CollectedAt.IsZero() {
+		return false
+	}
+	return now.Sub(m.CollectedAt) > MaterialExpiryAge
+}
+
 // PreviewMaterial represents a parsed 资料 returned by 信源试抓 without persistence.
 type PreviewMaterial struct {
 	Title        string    `json:"title"`

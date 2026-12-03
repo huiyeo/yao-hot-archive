@@ -321,10 +321,10 @@ func findBestFreeEventCandidate(
 ) (int, domain.EventCandidate, bool) {
 	useVector := len(matVec) > 0 && matModel != ""
 	var (
-		bestVecIdx  = -1
-		bestVec     domain.EventCandidate
-		bestLexIdx  = -1
-		bestLex     domain.EventCandidate
+		bestVecIdx = -1
+		bestVec    domain.EventCandidate
+		bestLexIdx = -1
+		bestLex    domain.EventCandidate
 	)
 	for i, entry := range recent {
 		cand := entry.cand
@@ -405,6 +405,11 @@ func (p *Processor) processSingleHeatCandidate(
 	repMat, err := p.store.GetMaterial(ctx, qual.RepresentativeMaterialID)
 	if err != nil {
 		return outcomeContinue, err
+	}
+
+	if repMat.IsExpiredAt(p.clk.Now()) {
+		summary.ExpiredSkipped++
+		return outcomeContinue, nil
 	}
 
 	sel, err := p.store.GetSelection(ctx, repMat.ID, cand.Interest.ID)

@@ -311,4 +311,5 @@ type PipelineRunSummary struct {
 	HeatQualifiedEvents    int  `json:"heat_qualified_events,omitempty"`
 	CrossDomainPrescreened int  `json:"cross_domain_prescreened,omitempty"`
 	BudgetTripped          bool `json:"budget_tripped"`
+	ExpiredSkipped         int  `json:"expired_skipped,omitempty"`
 }

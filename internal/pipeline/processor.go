@@ -164,7 +164,7 @@ func (p *Processor) ProcessPending(ctx context.Context) (domain.PipelineRunSumma
 
 	now := p.clk.Now()
 	if expiredCount, expErr := p.store.MarkExpiredMaterials(ctx, now); expErr != nil {
-		log.Printf("pipeline mark expired materials error: %v", expErr)
+		return summary, fmt.Errorf("mark expired materials before pipeline run: %w", expErr)
 	} else if expiredCount > 0 {
 		_, _ = p.store.RecordJobRun(ctx, domain.JobRunLog{
 			JobType:        domain.JobTypeExpiry,
@@ -178,7 +178,8 @@ func (p *Processor) ProcessPending(ctx context.Context) (domain.PipelineRunSumma
 		})
 	}
 
-	budget, err := p.store.GetBudgetStatus(ctx, now)
+	budgetNow := p.clk.Now()
+	budget, err := p.store.GetBudgetStatus(ctx, budgetNow)
 	if err != nil {
 		return summary, err
 	}
@@ -273,6 +274,13 @@ func (p *Processor) processMaterial(ctx context.Context, item store.PendingMater
 		if sel.ManualLocked {
 			lockedInterests[sel.InterestID] = struct{}{}
 		}
+	}
+
+	// 过期资料在任何一次付费调用之前用当前时钟复核一次：后台 pass 可能带着几秒前采样的
+	// 时钟在运行，而这期间资料可能已经跨过 72 小时窗口。
+	if mat.IsExpiredAt(p.clk.Now()) {
+		summary.ExpiredSkipped++
+		return outcomeContinue, nil
 	}
 
 	// Stage 1: Prescreen any mounted enabled per_item interests that do not yet have a verdict
