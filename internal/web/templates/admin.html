@@ -75,6 +75,35 @@
 
   <div class="card">
     <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
+      <h2 style="margin:0;font-size:18px;">RSS 订阅出口与私密密钥</h2>
+      <span class="muted">公开领域与公开日报可直接订阅；私密订阅链接含随机密钥，重置后旧链接立即失效</span>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      <div style="padding:10px 12px;border:1px solid var(--border);border-radius:12px;background:var(--subtle);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+        <div>
+          <strong>每日日报 RSS</strong>
+          <div class="muted mono">公开日报：<a href="/digest/rss.xml">/digest/rss.xml</a></div>
+          <div class="muted mono">站主完整日报（私密密钥）：<a href="{{.OwnerDigestRSS}}">{{.OwnerDigestRSS}}</a></div>
+        </div>
+        <button class="btn btn-sm btn-danger" type="button" onclick="rotateDigestRSSToken(this)">重置日报密钥</button>
+      </div>
+      {{range .InterestRSS}}
+        <div style="padding:10px 12px;border:1px solid var(--border);border-radius:12px;background:var(--subtle);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+          <div>
+            <strong>{{.Name}}</strong> <span class="badge {{if eq .Visibility "public"}}badge-public{{else}}badge-private{{end}}">{{.Visibility.Label}}</span>
+            {{if .PublicURL}}
+              <div class="muted mono">公开 RSS：<a href="{{.PublicURL}}">{{.PublicURL}}</a></div>
+            {{end}}
+            <div class="muted mono">私密 RSS：<a href="{{.PrivateURL}}">{{.PrivateURL}}</a></div>
+          </div>
+          <button class="btn btn-sm btn-danger" type="button" onclick="rotateInterestRSSToken({{.InterestID}}, this)">重置密钥</button>
+        </div>
+      {{end}}
+    </div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
       <h2 style="margin:0;font-size:18px;">模型网关配置（OpenAI 兼容接口）</h2>
       <span class="muted">按处理步骤独立配置；免费向量默认硅基流动 BAAI/bge-m3，事件复核模型可选</span>
     </div>
@@ -680,6 +709,28 @@
     } finally {
       btn.disabled = false;
       btn.textContent = orig;
+    }
+  }
+  async function rotateDigestRSSToken(btn) {
+    if (!confirm('确认重置站主完整日报 RSS 密钥？重置后旧订阅链接将立即失效。')) return;
+    btn.disabled = true;
+    try {
+      var res = await fetch('/admin/api/rss/digest-token/rotate', { method: 'POST' });
+      if (res.ok) { window.location.reload(); }
+      else { var d = await res.json(); alert('重置失败：' + (d.error || res.status)); }
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  async function rotateInterestRSSToken(id, btn) {
+    if (!confirm('确认重置该关注领域的私密 RSS 密钥？重置后旧订阅链接将立即失效。')) return;
+    btn.disabled = true;
+    try {
+      var res = await fetch('/admin/api/rss/interests/' + id + '/rotate', { method: 'POST' });
+      if (res.ok) { window.location.reload(); }
+      else { var d = await res.json(); alert('重置失败：' + (d.error || res.status)); }
+    } finally {
+      btn.disabled = false;
     }
   }
 </script>

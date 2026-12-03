@@ -4,6 +4,19 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{{.PageTitle}} · yao-hot</title>
+  {{if .MetaDescription}}<meta name="description" content="{{.MetaDescription}}" />{{end}}
+  {{if .CanonicalURL}}<link rel="canonical" href="{{.CanonicalURL}}" />{{end}}
+  <meta property="og:site_name" content="yao-hot" />
+  <meta property="og:type" content="{{if .OGType}}{{.OGType}}{{else}}website{{end}}" />
+  <meta property="og:title" content="{{.PageTitle}} · yao-hot" />
+  {{if .MetaDescription}}<meta property="og:description" content="{{.MetaDescription}}" />{{end}}
+  {{if .CanonicalURL}}<meta property="og:url" content="{{.CanonicalURL}}" />{{end}}
+  {{if .OGImageURL}}<meta property="og:image" content="{{.OGImageURL}}" />{{end}}
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="{{.PageTitle}} · yao-hot" />
+  {{if .MetaDescription}}<meta name="twitter:description" content="{{.MetaDescription}}" />{{end}}
+  {{if .OGImageURL}}<meta name="twitter:image" content="{{.OGImageURL}}" />{{end}}
+  {{if .RSSFeedURL}}<link rel="alternate" type="application/rss+xml" title="{{.RSSFeedTitle}}" href="{{.RSSFeedURL}}" />{{end}}
   <script>
     (function() {
       try {

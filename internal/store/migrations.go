@@ -504,6 +504,19 @@ CREATE INDEX IF NOT EXISTS idx_job_run_logs_type_id ON job_run_logs(job_type, id
 CREATE INDEX IF NOT EXISTS idx_job_run_logs_id ON job_run_logs(id DESC);
 `,
 	},
+	{
+		version: 11,
+		name:    "rss_tokens",
+		sql: `
+ALTER TABLE interests ADD COLUMN rss_token TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS rss_settings (
+	id                 INTEGER PRIMARY KEY CHECK (id = 1),
+	owner_digest_token TEXT NOT NULL,
+	updated_at         TEXT NOT NULL
+);
+`,
+	},
 }
 
 func runMigrations(ctx context.Context, db *sql.DB, now time.Time) error {

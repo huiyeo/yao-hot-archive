@@ -91,12 +91,18 @@ func (s *Server) handleEventDetailPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.tmpl.render(w, http.StatusOK, "event.html", map[string]any{
-		"PageTitle": detail.Event.Title,
-		"ActiveNav": "home",
-		"IsOwner":   isOwner,
-		"Interests": navInterests,
-		"Detail":    detail,
-		"Order":     detail.Order,
+	desc := detail.Event.Summary
+	if desc == "" {
+		desc = "事件「" + detail.Event.Title + "」的跨信源聚合时间线与最新进展。"
+	}
+	s.renderPage(w, r, http.StatusOK, "event.html", map[string]any{
+		"PageTitle":       detail.Event.Title,
+		"MetaDescription": desc,
+		"OGType":          "article",
+		"ActiveNav":       "home",
+		"IsOwner":         isOwner,
+		"Interests":       navInterests,
+		"Detail":          detail,
+		"Order":           detail.Order,
 	})
 }

@@ -113,6 +113,7 @@ func (s *Server) handleCreateInterestAPI(w http.ResponseWriter, r *http.Request)
 		writeStoreError(w, err)
 		return
 	}
+	s.InvalidatePublicCache()
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -152,6 +153,7 @@ func (s *Server) handleCreateInterestForm(w http.ResponseWriter, r *http.Request
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	s.InvalidatePublicCache()
 	http.Redirect(w, r, "/admin", http.StatusSeeOther)
 }
 
@@ -177,6 +179,7 @@ func (s *Server) handleUpdateInterestAPI(w http.ResponseWriter, r *http.Request)
 		writeStoreError(w, err)
 		return
 	}
+	s.InvalidatePublicCache()
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -190,5 +193,6 @@ func (s *Server) handleDeleteInterestAPI(w http.ResponseWriter, r *http.Request)
 		writeStoreError(w, err)
 		return
 	}
+	s.InvalidatePublicCache()
 	w.WriteHeader(http.StatusNoContent)
 }

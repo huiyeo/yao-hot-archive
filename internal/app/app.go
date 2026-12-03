@@ -19,17 +19,21 @@ import (
 
 // Config configures a single-process yao-hot application instance.
 type Config struct {
-	DBPath              string
-	AdminPassword       string
-	SessionSecret       string
-	CookieSecure        bool
-	MaxResponseBody     int64
-	MaxFetchConcurrency int
-	JinaReaderBaseURL   string
-	JinaAPIKey          string
-	R2                  backup.R2Config
-	Clock               clock.Clock
-	HTTPClient          *http.Client
+	DBPath                   string
+	AdminPassword            string
+	SessionSecret            string
+	CookieSecure             bool
+	MaxResponseBody          int64
+	MaxFetchConcurrency      int
+	JinaReaderBaseURL        string
+	JinaAPIKey               string
+	PublicBaseURL            string
+	RateLimitPublicPerMin    int
+	RateLimitSearchPerMin    int
+	RateLimitTranslatePerMin int
+	R2                       backup.R2Config
+	Clock                    clock.Clock
+	HTTPClient               *http.Client
 }
 
 // App is the top-level runnable yao-hot application.
@@ -75,6 +79,20 @@ func New(cfg Config) (*App, error) {
 		OnMaterialPersisted: proc.OnMaterialPersisted,
 		OnBatchInserted:     proc.Trigger,
 	})
+	webServer, err := web.NewServer(st, authMgr, collector, proc, gateway, maint, cfg.Clock, web.ServerOptions{
+		PublicBaseURL: cfg.PublicBaseURL,
+		RateLimits: web.RateLimitConfig{
+			PublicPerMin:    cfg.RateLimitPublicPerMin,
+			SearchPerMin:    cfg.RateLimitSearchPerMin,
+			TranslatePerMin: cfg.RateLimitTranslatePerMin,
+		},
+	})
+	if err != nil {
+		proc.Stop()
+		_ = st.Close()
+		return nil, err
+	}
+	proc.SetOnSelectionPromoted(webServer.InvalidatePublicCache)
 	scheduler := ingest.NewScheduler(st, collector, cfg.Clock, func() {
 		proc.Trigger()
 		tickCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -101,14 +119,9 @@ func New(cfg Config) (*App, error) {
 				ProcessedCount: 1,
 				Detail:         "定时生成今日日报：" + now.In(clock.ShanghaiLocation).Format("2006-01-02"),
 			})
+			webServer.InvalidatePublicCache()
 		}
 	})
-	webServer, err := web.NewServer(st, authMgr, collector, proc, gateway, maint, cfg.Clock)
-	if err != nil {
-		proc.Stop()
-		_ = st.Close()
-		return nil, err
-	}
 
 	return &App{
 		store:     st,

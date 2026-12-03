@@ -66,6 +66,10 @@ func Open(ctx context.Context, dbPath string, now time.Time) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("backfill materials fts: %w", err)
 	}
+	if err := st.EnsureRSSTokens(ctx, now); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ensure rss tokens: %w", err)
+	}
 	return st, nil
 }
 

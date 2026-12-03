@@ -25,14 +25,18 @@ func (s *Store) CreateInterest(ctx context.Context, in domain.Interest, now time
 	}
 	ts := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 	enabledInt := boolToInt(in.Enabled)
+	rssToken, err := generateRSSToken()
+	if err != nil {
+		return domain.Interest{}, fmt.Errorf("generate interest rss token: %w", err)
+	}
 
 	res, err := s.db.ExecContext(ctx, `
 INSERT INTO interests (
 	name, slug, visibility, selection_mode, selection_prompt,
-	threshold_tier1, threshold_tier2, threshold_tier3, heat_min_sources, enabled, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	threshold_tier1, threshold_tier2, threshold_tier3, heat_min_sources, enabled, rss_token, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		in.Name, in.Slug, string(in.Visibility), string(in.SelectionMode), in.SelectionPrompt,
-		in.ThresholdTier1, in.ThresholdTier2, in.ThresholdTier3, in.HeatMinSources, enabledInt, ts, ts,
+		in.ThresholdTier1, in.ThresholdTier2, in.ThresholdTier3, in.HeatMinSources, enabledInt, rssToken, ts, ts,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {

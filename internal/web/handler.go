@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/huiyeo/yao-hot/internal/auth"
@@ -55,15 +56,28 @@ type Server struct {
 	clk              clock.Clock
 	tmpl             *templates
 	mux              *http.ServeMux
+	publicBaseURL    string
+	cache            *guestCache
+	limiter          *tieredRateLimiter
 	translateMu      sync.Mutex
 	translateFlights map[int64]*translateFlight
 }
 
+// ServerOptions configures optional public-facing HTTP behavior (base URL and rate-limit thresholds).
+type ServerOptions struct {
+	PublicBaseURL string
+	RateLimits    RateLimitConfig
+}
+
 // NewServer constructs a configured HTTP handler for yao-hot.
-func NewServer(st *store.Store, am *auth.Manager, collector *ingest.Collector, pipeline PipelineRunner, translator MaterialTranslator, maintenance MaintenanceRunner, clk clock.Clock) (*Server, error) {
+func NewServer(st *store.Store, am *auth.Manager, collector *ingest.Collector, pipeline PipelineRunner, translator MaterialTranslator, maintenance MaintenanceRunner, clk clock.Clock, opts ...ServerOptions) (*Server, error) {
 	tmpl, err := loadTemplates()
 	if err != nil {
 		return nil, err
+	}
+	var opt ServerOptions
+	if len(opts) > 0 {
+		opt = opts[0]
 	}
 	s := &Server{
 		store:            st,
@@ -75,6 +89,9 @@ func NewServer(st *store.Store, am *auth.Manager, collector *ingest.Collector, p
 		clk:              clk,
 		tmpl:             tmpl,
 		mux:              http.NewServeMux(),
+		publicBaseURL:    strings.TrimRight(strings.TrimSpace(opt.PublicBaseURL), "/"),
+		cache:            newGuestCache(defaultGuestCacheTTL, defaultGuestCacheMaxEntries, defaultGuestCacheMaxTotalBytes, defaultGuestCacheMaxEntryBytes),
+		limiter:          newTieredRateLimiter(opt.RateLimits),
 		translateFlights: make(map[int64]*translateFlight),
 	}
 	s.registerRoutes()
@@ -87,24 +104,31 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) registerRoutes() {
-	s.mux.HandleFunc("GET /{$}", s.handleHomePage)
-	s.mux.HandleFunc("GET /interests/{slug}", s.handleInterestPage)
-	s.mux.HandleFunc("GET /events/{id}", s.handleEventDetailPage)
-	s.mux.HandleFunc("GET /digest", s.handleLatestDigestPage)
-	s.mux.HandleFunc("GET /digest/{date}", s.handleDigestByDatePage)
-	s.mux.HandleFunc("GET /digests", s.handleDigestArchivePage)
-	s.mux.HandleFunc("GET /api/digests", s.handleListDigestsAPI)
-	s.mux.HandleFunc("GET /api/digests/latest", s.handleLatestDigestAPI)
-	s.mux.HandleFunc("GET /api/digests/{date}", s.handleDigestByDateAPI)
-	s.mux.HandleFunc("GET /api/events/hot", s.handleHotEventsAPI)
-	s.mux.HandleFunc("GET /api/events/{id}", s.handleEventDetailAPI)
+	s.mux.HandleFunc("GET /{$}", s.withRateLimit(rateTierPublic, s.withGuestCache(s.handleHomePage)))
+	s.mux.HandleFunc("GET /interests/{slug}", s.withRateLimit(rateTierPublic, s.withGuestCache(s.handleInterestPage)))
+	s.mux.HandleFunc("GET /interests/{slug}/rss.xml", s.withRateLimit(rateTierPublic, s.withGuestCache(s.handlePublicInterestRSS)))
+	s.mux.HandleFunc("GET /events/{id}", s.withRateLimit(rateTierPublic, s.withGuestCache(s.handleEventDetailPage)))
+	s.mux.HandleFunc("GET /digest", s.withRateLimit(rateTierPublic, s.withGuestCache(s.handleLatestDigestPage)))
+	s.mux.HandleFunc("GET /digest/rss.xml", s.withRateLimit(rateTierPublic, s.withGuestCache(s.handlePublicDigestRSS)))
+	s.mux.HandleFunc("GET /digest/{date}", s.withRateLimit(rateTierPublic, s.withGuestCache(s.handleDigestByDatePage)))
+	s.mux.HandleFunc("GET /digests", s.withRateLimit(rateTierPublic, s.withGuestCache(s.handleDigestArchivePage)))
+	s.mux.HandleFunc("GET /rss/private/interests/{slug}/{token}", s.handlePrivateInterestRSS)
+	s.mux.HandleFunc("GET /rss/private/digest/{token}", s.handlePrivateDigestRSS)
+	s.mux.HandleFunc("GET /api/digests", s.withRateLimit(rateTierPublic, s.handleListDigestsAPI))
+	s.mux.HandleFunc("GET /api/digests/latest", s.withRateLimit(rateTierPublic, s.handleLatestDigestAPI))
+	s.mux.HandleFunc("GET /api/digests/{date}", s.withRateLimit(rateTierPublic, s.handleDigestByDateAPI))
+	s.mux.HandleFunc("GET /api/events/hot", s.withRateLimit(rateTierPublic, s.handleHotEventsAPI))
+	s.mux.HandleFunc("GET /api/events/{id}", s.withRateLimit(rateTierPublic, s.handleEventDetailAPI))
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
-	s.mux.HandleFunc("GET /materials", s.handleMaterialsPage)
-	s.mux.HandleFunc("GET /materials/{id}", s.handleMaterialDetailPage)
-	s.mux.HandleFunc("GET /api/materials/{id}", s.handleMaterialDetailAPI)
-	s.mux.HandleFunc("POST /api/materials/{id}/translate", s.handleTranslateMaterialAPI)
-	s.mux.HandleFunc("GET /search", s.handleSearchPage)
-	s.mux.HandleFunc("GET /api/search", s.handleSearchAPI)
+	s.mux.HandleFunc("GET /static/og-card.svg", s.handleOGCardSVG)
+	s.mux.HandleFunc("GET /robots.txt", s.withRateLimit(rateTierPublic, s.handleRobotsTxt))
+	s.mux.HandleFunc("GET /sitemap.xml", s.withRateLimit(rateTierPublic, s.withGuestCache(s.handleSitemapXML)))
+	s.mux.HandleFunc("GET /materials", s.withRateLimit(rateTierPublic, s.withGuestCache(s.handleMaterialsPage)))
+	s.mux.HandleFunc("GET /materials/{id}", s.withRateLimit(rateTierPublic, s.withGuestCache(s.handleMaterialDetailPage)))
+	s.mux.HandleFunc("GET /api/materials/{id}", s.withRateLimit(rateTierPublic, s.handleMaterialDetailAPI))
+	s.mux.HandleFunc("POST /api/materials/{id}/translate", s.withRateLimit(rateTierTranslate, s.handleTranslateMaterialAPI))
+	s.mux.HandleFunc("GET /search", s.withRateLimit(rateTierSearch, s.handleSearchPage))
+	s.mux.HandleFunc("GET /api/search", s.withRateLimit(rateTierSearch, s.handleSearchAPI))
 
 	s.mux.HandleFunc("GET /admin/login", s.handleLoginPage)
 	s.mux.HandleFunc("POST /admin/login", s.handleLoginSubmit)
@@ -143,6 +167,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /admin/api/corrections/events/merge", s.requireOwnerAPI(s.handleMergeEventsAPI))
 	s.mux.HandleFunc("POST /admin/api/corrections/events/split", s.requireOwnerAPI(s.handleSplitMaterialEventAPI))
 	s.mux.HandleFunc("POST /admin/api/corrections/events/unlock", s.requireOwnerAPI(s.handleUnlockEventGroupingAPI))
+	s.mux.HandleFunc("GET /admin/api/rss/tokens", s.requireOwnerAPI(s.handleListRSSTokensAPI))
+	s.mux.HandleFunc("POST /admin/api/rss/interests/{id}/rotate", s.requireOwnerAPI(s.handleRotateInterestRSSTokenAPI))
+	s.mux.HandleFunc("POST /admin/api/rss/digest-token/rotate", s.requireOwnerAPI(s.handleRotateDigestRSSTokenAPI))
 
 	s.mux.HandleFunc("GET /admin/api/jobs/runs", s.requireOwnerAPI(s.handleListJobRunsAPI))
 	s.mux.HandleFunc("POST /admin/api/jobs/expiry/run", s.requireOwnerAPI(s.handleRunExpiryJobAPI))
@@ -150,6 +177,31 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /admin/api/jobs/r2-backup/run", s.requireOwnerAPI(s.handleRunR2BackupJobAPI))
 
 	s.mux.HandleFunc("POST /api/push", s.handleExternalPushAPI)
+}
+
+func (s *Server) requestBaseURL(r *http.Request) string {
+	if s.publicBaseURL != "" {
+		return s.publicBaseURL
+	}
+	scheme := "http"
+	if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" {
+		if idx := strings.IndexByte(proto, ','); idx >= 0 {
+			proto = strings.TrimSpace(proto[:idx])
+		}
+		if proto == "http" || proto == "https" {
+			scheme = proto
+		}
+	} else if r.TLS != nil {
+		scheme = "https"
+	}
+	host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if host == "" {
+		host = r.Host
+	}
+	if host == "" {
+		host = "localhost"
+	}
+	return scheme + "://" + host
 }
 
 func (s *Server) requireOwnerPage(next http.HandlerFunc) http.HandlerFunc {
@@ -190,12 +242,13 @@ func (s *Server) handleMaterialsPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "load materials failed", http.StatusInternalServerError)
 		return
 	}
-	s.tmpl.render(w, http.StatusOK, "materials.html", map[string]any{
-		"PageTitle": "全部资料",
-		"ActiveNav": "materials",
-		"IsOwner":   isOwner,
-		"Interests": interests,
-		"Materials": materials,
+	s.renderPage(w, r, http.StatusOK, "materials.html", map[string]any{
+		"PageTitle":       "全部资料",
+		"MetaDescription": "浏览 yao-hot 公开关注领域最新采集的原始资料列表。",
+		"ActiveNav":       "materials",
+		"IsOwner":         isOwner,
+		"Interests":       interests,
+		"Materials":       materials,
 	})
 }
 
@@ -266,15 +319,34 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	for _, it := range interests {
 		interestNames[it.ID] = it.Name
 	}
+	digestTok, _ := s.store.GetOwnerDigestRSSToken(r.Context())
+	interestTokens, _ := s.store.ListInterestsWithRSSTokens(r.Context())
+	rssViews := make([]interestRSSTokenView, 0, len(interestTokens))
+	for _, item := range interestTokens {
+		v := interestRSSTokenView{
+			InterestID: item.Interest.ID,
+			Name:       item.Interest.Name,
+			Slug:       item.Interest.Slug,
+			Visibility: item.Interest.Visibility,
+			RSSToken:   item.RSSToken,
+			PrivateURL: privateInterestRSSPath(item.Interest.Slug, item.RSSToken),
+		}
+		if item.Interest.Visibility == domain.VisibilityPublic {
+			v.PublicURL = "/interests/" + item.Interest.Slug + "/rss.xml"
+		}
+		rssViews = append(rssViews, v)
+	}
 	s.tmpl.render(w, http.StatusOK, "admin.html", map[string]any{
-		"PageTitle":     "站主后台",
-		"ActiveNav":     "admin",
-		"IsOwner":       true,
-		"Interests":     interests,
-		"InterestNames": interestNames,
-		"Sources":       sources,
-		"Models":        modelViews,
-		"Budget":        budget,
+		"PageTitle":      "站主后台",
+		"ActiveNav":      "admin",
+		"IsOwner":        true,
+		"Interests":      interests,
+		"InterestNames":  interestNames,
+		"Sources":        sources,
+		"Models":         modelViews,
+		"Budget":         budget,
+		"OwnerDigestRSS": privateDigestRSSPath(digestTok),
+		"InterestRSS":    rssViews,
 	})
 }
 
