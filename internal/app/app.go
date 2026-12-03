@@ -32,6 +32,7 @@ type Config struct {
 	RateLimitSearchPerMin    int
 	RateLimitTranslatePerMin int
 	R2                       backup.R2Config
+	DisableDefaultSeed       bool
 	Clock                    clock.Clock
 	HTTPClient               *http.Client
 }
@@ -62,6 +63,12 @@ func New(cfg Config) (*App, error) {
 	st, err := store.Open(context.Background(), cfg.DBPath, cfg.Clock.Now())
 	if err != nil {
 		return nil, err
+	}
+	if !cfg.DisableDefaultSeed {
+		if _, err := st.EnsureDefaultSeed(context.Background(), cfg.Clock.Now()); err != nil {
+			_ = st.Close()
+			return nil, err
+		}
 	}
 
 	gateway := llm.NewGateway(cfg.HTTPClient, st, cfg.Clock)

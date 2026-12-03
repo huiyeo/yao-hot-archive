@@ -46,6 +46,14 @@ func WithR2Config(cfg backup.R2Config) HarnessOption {
 	}
 }
 
+// WithDefaultSeed enables the built-in first-boot four-domain seed import on this Harness.
+// By default, NewHarness disables default seeding so isolated feature tests start from an empty DB.
+func WithDefaultSeed() HarnessOption {
+	return func(h *Harness) {
+		h.seedDefaults = true
+	}
+}
+
 type prefixRoute struct {
 	prefix  string
 	handler http.HandlerFunc
@@ -67,6 +75,7 @@ type Harness struct {
 	maxFetchConcurrency int
 	r2Config            backup.R2Config
 	r2Enabled           bool
+	seedDefaults        bool
 
 	extMu          sync.RWMutex
 	extRoutes      map[string]http.HandlerFunc
@@ -151,6 +160,7 @@ func (h *Harness) startApp() {
 		MaxFetchConcurrency: h.maxFetchConcurrency,
 		JinaReaderBaseURL:   h.ExternalMock.URL + "/jina",
 		R2:                  r2Cfg,
+		DisableDefaultSeed:  !h.seedDefaults,
 		Clock:               h.Clock,
 		HTTPClient:          httpClient,
 	})

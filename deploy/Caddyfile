@@ -1,0 +1,28 @@
+# yao-hot Caddy reverse proxy snippet for hot.524070.xyz
+# Include or append this block into /etc/caddy/Caddyfile on the deployment host.
+
+hot.524070.xyz {
+	encode zstd gzip
+
+	# Basic security headers (keep CSP compatible with inline theme-init script & styles)
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:8080 {
+		health_uri /healthz
+		health_interval 30s
+		health_timeout 5s
+		flush_interval -1
+	}
+
+	log {
+		output file /var/log/caddy/hot.524070.xyz.log {
+			roll_size 20MiB
+			roll_keep 5
+		}
+	}
+}

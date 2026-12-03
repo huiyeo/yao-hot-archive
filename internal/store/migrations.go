@@ -517,6 +517,16 @@ CREATE TABLE IF NOT EXISTS rss_settings (
 );
 `,
 	},
+	{
+		version: 12,
+		name:    "bootstrap_state",
+		sql: `
+CREATE TABLE IF NOT EXISTS bootstrap_state (
+	key        TEXT PRIMARY KEY,
+	applied_at TEXT NOT NULL
+);
+`,
+	},
 }
 
 func runMigrations(ctx context.Context, db *sql.DB, now time.Time) error {

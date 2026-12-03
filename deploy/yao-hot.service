@@ -1,0 +1,41 @@
+[Unit]
+Description=yao-hot Personal Information Aggregation Service
+Documentation=https://github.com/huiyeo/yao-hot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=yao-hot
+Group=yao-hot
+WorkingDirectory=/var/lib/yao-hot
+EnvironmentFile=/etc/yao-hot/yao-hot.env
+
+# ADR-0003 soft/hard memory guardrails (steady <= 400MB, peak <= 700MB)
+Environment=GOMEMLIMIT=350MiB
+MemoryAccounting=true
+MemoryHigh=400M
+MemoryMax=700M
+
+ExecStart=/opt/yao-hot/bin/yao-hot
+Restart=on-failure
+RestartSec=5s
+
+# Graceful shutdown matching cmd/yao-hot/main.go SIGTERM handler
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=15s
+
+# Process & filesystem hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ReadWritePaths=/var/lib/yao-hot
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target
