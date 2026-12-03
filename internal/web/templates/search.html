@@ -1,0 +1,70 @@
+{{define "content"}}
+<div class="board-stage">
+  <section class="card focus-banner">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;">
+      <div>
+        <h1 style="margin:0;font-size:20px;">全站资料搜索</h1>
+        <p class="muted" style="margin:4px 0 0;">
+          {{if .IsOwner}}站主视角：基于 SQLite FTS5 搜索全站资料的中文/原始标题、摘要与正文{{else}}访客视角：基于 SQLite FTS5 搜索公开关注领域的资料标题、摘要与正文{{end}}
+        </p>
+      </div>
+      {{if .Query}}
+        <span class="badge mono">命中 {{.Result.Total}} 条</span>
+      {{end}}
+    </div>
+
+    <form method="get" action="/search" style="display:flex;gap:8px;flex-wrap:wrap;">
+      <input class="input" type="search" name="q" value="{{.Query}}" placeholder="输入关键词（支持中文标题、原标题、摘要、正文）" style="flex:1;min-width:220px;" autofocus />
+      <button type="submit" class="btn btn-primary">搜索</button>
+    </form>
+  </section>
+
+  {{if .Query}}
+    {{if .Result.Items}}
+      <div class="selection-list">
+        {{range .Result.Items}}
+          <article class="card selection-card" style="padding:16px;">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                <span class="badge">{{.SourceName}}</span>
+                <span class="badge">{{.SourceTier.Label}}</span>
+                {{range .Interests}}
+                  <a class="badge {{if eq .Visibility "public"}}badge-public{{else}}badge-private{{end}}" href="/interests/{{.Slug}}">{{.Name}}</a>
+                {{end}}
+                {{if gt .EventID 0}}
+                  <a class="badge badge-accent" href="/events/{{.EventID}}">事件：{{.EventTitle}}</a>
+                {{end}}
+              </div>
+              <span class="muted mono">{{.PublishedAt.Format "2006-01-02 15:04"}}</span>
+            </div>
+
+            <h2 class="selection-title" style="font-size:17px;">
+              <a href="/materials/{{.MaterialID}}" style="color:var(--ink);">{{.DisplayTitle}}</a>
+            </h2>
+            {{if ne .DisplayTitle .OriginalTitle}}
+              <div class="muted" style="font-size:12px;">原标题：{{.OriginalTitle}}</div>
+            {{end}}
+            {{if .Snippet}}
+              <p class="selection-summary">{{.Snippet}}</p>
+            {{end}}
+            <div class="muted" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+              <a href="/materials/{{.MaterialID}}">查看资料详情 →</a>
+              {{if .URL}}
+                <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">阅读原文 ↗</a>
+              {{end}}
+            </div>
+          </article>
+        {{end}}
+      </div>
+    {{else}}
+      <div class="card">
+        <p class="muted" style="margin:0;">未找到与「{{.Query}}」匹配的可见资料。</p>
+      </div>
+    {{end}}
+  {{else}}
+    <div class="card">
+      <p class="muted" style="margin:0;">请输入关键词开始搜索。</p>
+    </div>
+  {{end}}
+</div>
+{{end}}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"sync"
 
 	"github.com/huiyeo/yao-hot/internal/auth"
 	"github.com/huiyeo/yao-hot/internal/clock"
@@ -24,31 +25,47 @@ type PipelineRunner interface {
 	RefreshHeatSnapshots(ctx context.Context) (domain.HeatRefreshSummary, error)
 }
 
+// MaterialTranslator performs on-demand full-text Chinese translation via the configured translate model.
+type MaterialTranslator interface {
+	TranslateFullText(ctx context.Context, mat domain.Material) (translatedBody string, model string, err error)
+}
+
+type translateFlight struct {
+	done chan struct{}
+	res  domain.MaterialTranslation
+	err  error
+}
+
 // Server wires HTTP routes for public reading pages and owner admin management.
 type Server struct {
-	store     *store.Store
-	auth      *auth.Manager
-	collector *ingest.Collector
-	pipeline  PipelineRunner
-	clk       clock.Clock
-	tmpl      *templates
-	mux       *http.ServeMux
+	store            *store.Store
+	auth             *auth.Manager
+	collector        *ingest.Collector
+	pipeline         PipelineRunner
+	translator       MaterialTranslator
+	clk              clock.Clock
+	tmpl             *templates
+	mux              *http.ServeMux
+	translateMu      sync.Mutex
+	translateFlights map[int64]*translateFlight
 }
 
 // NewServer constructs a configured HTTP handler for yao-hot.
-func NewServer(st *store.Store, am *auth.Manager, collector *ingest.Collector, pipeline PipelineRunner, clk clock.Clock) (*Server, error) {
+func NewServer(st *store.Store, am *auth.Manager, collector *ingest.Collector, pipeline PipelineRunner, translator MaterialTranslator, clk clock.Clock) (*Server, error) {
 	tmpl, err := loadTemplates()
 	if err != nil {
 		return nil, err
 	}
 	s := &Server{
-		store:     st,
-		auth:      am,
-		collector: collector,
-		pipeline:  pipeline,
-		clk:       clk,
-		tmpl:      tmpl,
-		mux:       http.NewServeMux(),
+		store:            st,
+		auth:             am,
+		collector:        collector,
+		pipeline:         pipeline,
+		translator:       translator,
+		clk:              clk,
+		tmpl:             tmpl,
+		mux:              http.NewServeMux(),
+		translateFlights: make(map[int64]*translateFlight),
 	}
 	s.registerRoutes()
 	return s, nil
@@ -73,6 +90,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/events/{id}", s.handleEventDetailAPI)
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.HandleFunc("GET /materials", s.handleMaterialsPage)
+	s.mux.HandleFunc("GET /materials/{id}", s.handleMaterialDetailPage)
+	s.mux.HandleFunc("GET /api/materials/{id}", s.handleMaterialDetailAPI)
+	s.mux.HandleFunc("POST /api/materials/{id}/translate", s.handleTranslateMaterialAPI)
+	s.mux.HandleFunc("GET /search", s.handleSearchPage)
+	s.mux.HandleFunc("GET /api/search", s.handleSearchAPI)
 
 	s.mux.HandleFunc("GET /admin/login", s.handleLoginPage)
 	s.mux.HandleFunc("POST /admin/login", s.handleLoginSubmit)

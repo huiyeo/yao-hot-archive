@@ -4,8 +4,23 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{{.PageTitle}} · yao-hot</title>
+  <script>
+    (function() {
+      try {
+        var saved = localStorage.getItem('yao_hot_theme');
+        if (saved === 'dark' || saved === 'light') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        } else {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (e) {}
+    })();
+  </script>
   <style>
     :root {
+      color-scheme: light;
       --bg: #f1f3f6;
       --surface: #ffffff;
       --subtle: #f5f6f8;
@@ -22,6 +37,35 @@
       --purple-soft: #f5f3ff;
       --danger: #dc2626;
       --danger-soft: #fef2f2;
+      --banner-grad: linear-gradient(180deg, #ffffff 0%, #fafbff 100%);
+      --new-bg: #fff7ed;
+      --new-ink: #c2410c;
+      --rising-bg: #fef3c7;
+      --rising-ink: #b45309;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #0e1116;
+      --surface: #161b22;
+      --subtle: #1d232d;
+      --hover: #262e3b;
+      --ink: #e8edf5;
+      --secondary: #b4bfd0;
+      --muted: #8490a3;
+      --border: #2a3240;
+      --accent: #60a5fa;
+      --accent-soft: rgba(59, 130, 246, 0.16);
+      --green: #4ade80;
+      --green-soft: rgba(34, 197, 94, 0.15);
+      --purple: #c084fc;
+      --purple-soft: rgba(168, 85, 247, 0.16);
+      --danger: #f87171;
+      --danger-soft: rgba(239, 68, 68, 0.16);
+      --banner-grad: linear-gradient(180deg, #161b22 0%, #1a2130 100%);
+      --new-bg: rgba(234, 88, 12, 0.2);
+      --new-ink: #fdba74;
+      --rising-bg: rgba(217, 119, 6, 0.22);
+      --rising-ink: #fcd34d;
     }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
@@ -67,8 +111,8 @@
     .badge-private { background: var(--purple-soft); color: var(--purple); border-color: transparent; }
     .badge-accent { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
     .badge-danger { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
-    .badge-new { background: #fff7ed; color: #c2410c; border-color: transparent; font-weight: 600; }
-    .badge-rising { background: #fef3c7; color: #b45309; border-color: transparent; font-weight: 600; }
+    .badge-new { background: var(--new-bg); color: var(--new-ink); border-color: transparent; font-weight: 600; }
+    .badge-rising { background: var(--rising-bg); color: var(--rising-ink); border-color: transparent; font-weight: 600; }
     .hot-events-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; margin-top: 12px; }
     .hot-event-row {
       display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 12px;
@@ -112,7 +156,7 @@
     details.edit-box summary { cursor: pointer; font-size: 12px; color: var(--accent); user-select: none; }
     details.edit-box form { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
     .board-stage { display: flex; flex-direction: column; gap: 16px; }
-    .focus-banner { background: linear-gradient(180deg, #ffffff 0%, #fafbff 100%); }
+    .focus-banner { background: var(--banner-grad); }
     .bento-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; align-items: start; }
     @media (max-width: 520px) { .bento-grid { grid-template-columns: 1fr; } }
     .bento-column { display: flex; flex-direction: column; gap: 12px; }
@@ -170,6 +214,7 @@
         <a href="/" class="{{if eq .ActiveNav "home"}}active{{end}}">首页精选</a>
         <a href="/digest" class="{{if eq .ActiveNav "digest"}}active{{end}}">每日日报</a>
         <a href="/materials" class="{{if eq .ActiveNav "materials"}}active{{end}}">全部资料</a>
+        <a href="/search" class="{{if eq .ActiveNav "search"}}active{{end}}">搜索</a>
         {{if .IsOwner}}
           <a href="/admin" class="{{if eq .ActiveNav "admin"}}active{{end}}">站主后台</a>
           <a href="/admin/diagnostics" class="{{if eq .ActiveNav "diagnostics"}}active{{end}}">内容诊断</a>
@@ -179,6 +224,7 @@
         {{else}}
           <a href="/admin/login" class="{{if eq .ActiveNav "login"}}active{{end}}">站主登录</a>
         {{end}}
+        <button type="button" id="theme-toggle" data-theme-toggle aria-label="切换深浅色外观" title="切换深浅色外观">深色</button>
       </nav>
     </header>
     {{template "content" .}}
@@ -198,6 +244,25 @@
     }
   </script>
   {{end}}
+  <script>
+    (function() {
+      var btn = document.getElementById('theme-toggle');
+      if (!btn) return;
+      function syncLabel() {
+        var cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+        btn.textContent = cur === 'dark' ? '浅色' : '深色';
+        btn.setAttribute('aria-pressed', cur === 'dark' ? 'true' : 'false');
+      }
+      syncLabel();
+      btn.addEventListener('click', function() {
+        var cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+        var next = cur === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        try { localStorage.setItem('yao_hot_theme', next); } catch (e) {}
+        syncLabel();
+      });
+    })();
+  </script>
 </body>
 </html>{{end}}
 {{define "event_accordion"}}

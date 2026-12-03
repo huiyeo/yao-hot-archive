@@ -18,6 +18,7 @@ const (
 	ModelStepEmbedding   ModelStep = "embedding"    // 免费向量
 	ModelStepEventGroup  ModelStep = "event_group"  // 事件归组
 	ModelStepEventReview ModelStep = "event_review" // 事件复核（可选）
+	ModelStepTranslate   ModelStep = "translate"    // 全文翻译
 )
 
 // AllModelSteps lists all configurable steps in pipeline order.
@@ -28,6 +29,7 @@ var AllModelSteps = []ModelStep{
 	ModelStepEmbedding,
 	ModelStepEventGroup,
 	ModelStepEventReview,
+	ModelStepTranslate,
 }
 
 // PaidModelSteps lists steps billed against the monthly USD budget cap.
@@ -37,12 +39,13 @@ var PaidModelSteps = []ModelStep{
 	ModelStepWrite,
 	ModelStepEventGroup,
 	ModelStepEventReview,
+	ModelStepTranslate,
 }
 
 // Valid reports whether s is a supported model processing step.
 func (s ModelStep) Valid() bool {
 	switch s {
-	case ModelStepPrescreen, ModelStepScore, ModelStepWrite, ModelStepEmbedding, ModelStepEventGroup, ModelStepEventReview:
+	case ModelStepPrescreen, ModelStepScore, ModelStepWrite, ModelStepEmbedding, ModelStepEventGroup, ModelStepEventReview, ModelStepTranslate:
 		return true
 	default:
 		return false
@@ -64,6 +67,8 @@ func (s ModelStep) Label() string {
 		return "事件归组"
 	case ModelStepEventReview:
 		return "事件复核"
+	case ModelStepTranslate:
+		return "全文翻译"
 	default:
 		return string(s)
 	}

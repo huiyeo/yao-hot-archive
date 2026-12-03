@@ -100,18 +100,17 @@
                     <span class="muted mono">{{.SourceName}} · {{.PublishedAt.Format "01-02 15:04"}}</span>
                   </div>
                   <h3 class="selection-title">
-                    {{if .URL}}
-                      <a href="{{.URL}}" target="_blank" rel="noopener noreferrer" style="color:var(--ink);">{{.ZhTitle}}</a>
-                    {{else}}
-                      {{.ZhTitle}}
-                    {{end}}
+                    <a href="/materials/{{.MaterialID}}" style="color:var(--ink);">{{.ZhTitle}}</a>
                   </h3>
                   <p class="selection-summary">{{.ZhSummary}}</p>
                   <details class="reason-accordion">
                     <summary>入选理由与原文信息</summary>
                     <div class="reason-body">
                       <div><strong>入选理由：</strong>{{.SelectionReason}}</div>
-                      <div class="muted" style="margin-top:4px;">原标题：{{.OriginalTitle}} · {{.SourceTier.Label}}</div>
+                      <div class="muted" style="margin-top:4px;">
+                        原标题：{{.OriginalTitle}} · {{.SourceTier.Label}}
+                        {{if .URL}} · <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">阅读原文 ↗</a>{{end}}
+                      </div>
                     </div>
                   </details>
                   {{template "event_accordion" .}}

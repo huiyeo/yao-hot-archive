@@ -320,6 +320,9 @@ WHERE material_id = ? AND interest_id = ? AND manual_locked = 0`,
 		// Return the existing locked selection untouched instead of failing or overwriting.
 		return s.GetSelection(ctx, materialID, interestID)
 	}
+	if err := s.SyncMaterialFTS(ctx, materialID); err != nil {
+		return domain.MaterialSelection{}, fmt.Errorf("sync material %d fts after writing: %w", materialID, err)
+	}
 	return s.GetSelection(ctx, materialID, interestID)
 }
 

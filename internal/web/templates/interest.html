@@ -45,11 +45,7 @@
             <span class="muted mono">{{.PublishedAt.Format "2006-01-02 15:04"}}</span>
           </div>
           <h2 class="selection-title" style="font-size:17px;">
-            {{if .URL}}
-              <a href="{{.URL}}" target="_blank" rel="noopener noreferrer" style="color:var(--ink);">{{.ZhTitle}}</a>
-            {{else}}
-              {{.ZhTitle}}
-            {{end}}
+            <a href="/materials/{{.MaterialID}}" style="color:var(--ink);">{{.ZhTitle}}</a>
           </h2>
           <p class="selection-summary">{{.ZhSummary}}</p>
           <div class="reason-box">
@@ -58,7 +54,10 @@
           {{template "event_accordion" .}}
           <div class="muted" style="margin-top:auto;padding-top:8px;border-top:1px solid var(--border);display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <span>{{.SourceName}}</span>
-            <span>原标题：{{.OriginalTitle}}</span>
+            <span>
+              原标题：{{.OriginalTitle}}
+              {{if .URL}} · <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">原文 ↗</a>{{end}}
+            </span>
           </div>
         </article>
       {{end}}

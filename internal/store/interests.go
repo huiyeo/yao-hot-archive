@@ -108,6 +108,9 @@ WHERE id = ?`,
 	if affected == 0 {
 		return domain.Interest{}, ErrNotFound
 	}
+	if err := s.RebuildMaterialsFTS(ctx); err != nil {
+		return domain.Interest{}, fmt.Errorf("rebuild fts after interest update: %w", err)
+	}
 	return s.GetInterest(ctx, in.ID)
 }
 

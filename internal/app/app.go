@@ -75,7 +75,7 @@ func New(cfg Config) (*App, error) {
 		defer cancel()
 		_, _ = st.EnsureDueDailyDigest(tickCtx, cfg.Clock.Now())
 	})
-	webServer, err := web.NewServer(st, authMgr, collector, proc, cfg.Clock)
+	webServer, err := web.NewServer(st, authMgr, collector, proc, gateway, cfg.Clock)
 	if err != nil {
 		proc.Stop()
 		_ = st.Close()

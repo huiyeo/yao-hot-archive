@@ -410,6 +410,75 @@ CREATE INDEX IF NOT EXISTS idx_daily_digest_items_event
 	ON daily_digest_items(scope, event_id, digest_date);
 `,
 	},
+	{
+		version: 8,
+		name:    "translate_model_step_and_material_translations",
+		sql: `
+CREATE TABLE model_configs_v8 (
+	step                TEXT PRIMARY KEY CHECK (step IN ('prescreen', 'score', 'write', 'embedding', 'event_group', 'event_review', 'translate')),
+	base_url            TEXT NOT NULL DEFAULT '',
+	model               TEXT NOT NULL DEFAULT '',
+	api_key             TEXT NOT NULL DEFAULT '',
+	input_price_per_1m  REAL NOT NULL DEFAULT 0,
+	output_price_per_1m REAL NOT NULL DEFAULT 0,
+	enabled             INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+	updated_at          TEXT NOT NULL DEFAULT ''
+);
+INSERT INTO model_configs_v8 (step, base_url, model, api_key, input_price_per_1m, output_price_per_1m, enabled, updated_at)
+SELECT step, base_url, model, api_key, input_price_per_1m, output_price_per_1m, enabled, updated_at
+FROM model_configs;
+DROP TABLE model_configs;
+ALTER TABLE model_configs_v8 RENAME TO model_configs;
+
+INSERT OR IGNORE INTO model_configs (step, base_url, model, api_key, input_price_per_1m, output_price_per_1m, enabled, updated_at)
+VALUES ('translate', '', '', '', 0, 0, 1, '');
+
+CREATE TABLE model_usage_logs_v8 (
+	id            INTEGER PRIMARY KEY AUTOINCREMENT,
+	material_id   INTEGER REFERENCES materials(id) ON DELETE CASCADE,
+	interest_id   INTEGER REFERENCES interests(id) ON DELETE SET NULL,
+	step          TEXT    NOT NULL CHECK (step IN ('prescreen', 'score', 'write', 'embedding', 'event_group', 'event_review', 'translate')),
+	attempt       INTEGER NOT NULL DEFAULT 1,
+	model         TEXT    NOT NULL DEFAULT '',
+	input_tokens  INTEGER NOT NULL DEFAULT 0,
+	output_tokens INTEGER NOT NULL DEFAULT 0,
+	cost_usd      REAL    NOT NULL DEFAULT 0,
+	month         TEXT    NOT NULL,
+	created_at    TEXT    NOT NULL
+);
+INSERT INTO model_usage_logs_v8 (id, material_id, interest_id, step, attempt, model, input_tokens, output_tokens, cost_usd, month, created_at)
+SELECT id, material_id, interest_id, step, attempt, model, input_tokens, output_tokens, cost_usd, month, created_at
+FROM model_usage_logs;
+DROP TABLE model_usage_logs;
+ALTER TABLE model_usage_logs_v8 RENAME TO model_usage_logs;
+CREATE INDEX IF NOT EXISTS idx_model_usage_month_step ON model_usage_logs(month, step);
+CREATE INDEX IF NOT EXISTS idx_model_usage_material ON model_usage_logs(material_id, id ASC);
+
+CREATE TABLE IF NOT EXISTS material_translations (
+	material_id     INTEGER PRIMARY KEY REFERENCES materials(id) ON DELETE CASCADE,
+	translated_body TEXT    NOT NULL,
+	model           TEXT    NOT NULL DEFAULT '',
+	created_at      TEXT    NOT NULL,
+	updated_at      TEXT    NOT NULL
+);
+`,
+	},
+	{
+		version: 9,
+		name:    "materials_fts5_search_index",
+		sql: `
+CREATE VIRTUAL TABLE IF NOT EXISTS materials_fts USING fts5(
+	material_id UNINDEXED,
+	title,
+	body,
+	public_zh_title,
+	public_zh_summary,
+	private_zh_title,
+	private_zh_summary,
+	tokenize = 'unicode61'
+);
+`,
+	},
 }
 
 func runMigrations(ctx context.Context, db *sql.DB, now time.Time) error {
