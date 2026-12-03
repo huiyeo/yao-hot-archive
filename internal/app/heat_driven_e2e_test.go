@@ -150,12 +150,21 @@ func TestHeatDrivenZeroPaidCallsBeforeThresholdAnd48hWindow(t *testing.T) {
 		t.Fatalf("expected ZERO paid chat calls with 1 source (2 articles), got %d", paidChatCalls.Load())
 	}
 
-	// Verify both articles from Source 1 merged into the SAME single global event with unique_source_count=1.
+	// Unqualified 1-source heat_driven candidate event must NOT flood 全站热点事件榜 (/api/events/hot).
 	_, hotBody1 := h.DoJSON(owner, http.MethodGet, "/api/events/hot", nil)
 	var hot1 []domain.HotEvent
 	_ = json.Unmarshal(hotBody1, &hot1)
-	if len(hot1) != 1 || hot1[0].UniqueSourceCount != 1 || hot1[0].VisibleReportCount != 2 || hot1[0].QualifiedHot {
-		t.Fatalf("expected 1 unqualified event with 1 unique source and 2 reports, got %+v", hot1)
+	if len(hot1) != 0 {
+		t.Fatalf("unqualified 1-source heat_driven candidate must not appear on /api/events/hot, got %+v", hot1)
+	}
+
+	// Verify via diagnostics & /api/events/{id} that both articles from Source 1 merged into ONE candidate event with unique_source_count=1.
+	evID := mustAssertSingleCandidateEventID(t, h, owner, 2)
+	_, evDetailBody1 := h.DoJSON(owner, http.MethodGet, fmt.Sprintf("/api/events/%d", evID), nil)
+	var detail1 domain.EventDetail
+	_ = json.Unmarshal(evDetailBody1, &detail1)
+	if detail1.Event.UniqueSourceCount != 1 || detail1.Event.VisibleReportCount != 2 || detail1.Event.QualifiedHot {
+		t.Fatalf("expected 1 unqualified candidate event with 1 unique source and 2 reports, got %+v", detail1.Event)
 	}
 
 	// 3. Advance clock by +49 hours -> Source 1's reports age OUT of the 48-hour window!
@@ -204,8 +213,19 @@ func TestHeatDrivenZeroPaidCallsBeforeThresholdAnd48hWindow(t *testing.T) {
 	_, hotBody2 := h.DoJSON(owner, http.MethodGet, "/api/events/hot", nil)
 	var hot2 []domain.HotEvent
 	_ = json.Unmarshal(hotBody2, &hot2)
-	if len(hot2) != 1 || hot2[0].UniqueSourceCount != 2 || hot2[0].QualifiedHot {
-		t.Fatalf("expected 1 unqualified event with 2 unique sources in 48h window (lexical fallback merged), got %+v", hot2)
+	if len(hot2) != 0 {
+		t.Fatalf("unqualified 2-source heat_driven candidate must stay off /api/events/hot, got %+v", hot2)
+	}
+
+	evID2 := mustAssertSingleCandidateEventID(t, h, owner, 4)
+	if evID2 != evID {
+		t.Fatalf("expected all 4 reports (including lexical fallback) to merge into candidate event %d, got %d", evID, evID2)
+	}
+	_, evDetailBody2 := h.DoJSON(owner, http.MethodGet, fmt.Sprintf("/api/events/%d", evID), nil)
+	var detail2 domain.EventDetail
+	_ = json.Unmarshal(evDetailBody2, &detail2)
+	if detail2.Event.UniqueSourceCount != 2 || detail2.Event.QualifiedHot {
+		t.Fatalf("expected 1 unqualified event with 2 unique sources in 48h window (lexical fallback merged), got %+v", detail2.Event)
 	}
 }
 
@@ -387,16 +407,26 @@ func TestHeatDrivenQualificationMemberReviewRepresentativeAndBlindScoring(t *tes
 		t.Fatalf("expected ZERO score/write calls after false merge removed (count dropped to 2), got score=%d write=%d", sc1, wc1)
 	}
 
+	// Neither the 2-source shipping candidate nor the detached 1-source sports candidate is qualified -> /api/events/hot stays clean!
 	_, hotAfterFalseBody := h.DoJSON(owner, http.MethodGet, "/api/events/hot", nil)
 	var hotAfterFalse []domain.HotEvent
 	_ = json.Unmarshal(hotAfterFalseBody, &hotAfterFalse)
-	if len(hotAfterFalse) != 2 {
-		t.Fatalf("expected 2 separate events after detaching false merge, got %+v", hotAfterFalse)
+	if len(hotAfterFalse) != 0 {
+		t.Fatalf("expected 0 hot events before qualification, got %+v", hotAfterFalse)
 	}
-	for _, ev := range hotAfterFalse {
-		if ev.QualifiedHot {
-			t.Fatalf("no event should be qualified_hot after false merge removed, got %+v", ev)
+	// Verify via diagnostics that the 3 materials now span 2 distinct events (sports detached into its own event).
+	_, diagFalseBody := h.DoJSON(owner, http.MethodGet, "/admin/api/diagnostics", nil)
+	var diagFalse []domain.MaterialDiagnostic
+	_ = json.Unmarshal(diagFalseBody, &diagFalse)
+	evSet := map[int64]int{}
+	for _, d := range diagFalse {
+		if d.EventGrouping == nil || d.EventGrouping.EventID == nil {
+			t.Fatalf("expected every material to belong to an event, got %+v", d)
 		}
+		evSet[*d.EventGrouping.EventID]++
+	}
+	if len(evSet) != 2 {
+		t.Fatalf("expected 2 separate events after detaching false merge, got %+v", evSet)
 	}
 
 	// 4. Source 4 (Tier 1, FULL complete body!) -> genuine report #3 -> reaches 3 genuine independent sources!
@@ -1039,12 +1069,19 @@ func TestHeatDrivenBudgetCircuitBreakerAndMidFlightResume(t *testing.T) {
 		t.Fatalf("expected ZERO paid chat calls during 预算熔断, got %d", tripPaid)
 	}
 
-	// Verify all 3 materials were grouped into 1 global event (not yet qualified_hot because paid review/scoring is paused).
+	// Verify all 3 materials were grouped into 1 candidate event (not yet qualified_hot and NOT yet on /api/events/hot because paid review/scoring is paused).
 	_, hotTripBody := h.DoJSON(owner, http.MethodGet, "/api/events/hot", nil)
 	var hotTrip []domain.HotEvent
 	_ = json.Unmarshal(hotTripBody, &hotTrip)
-	if len(hotTrip) != 1 || hotTrip[0].UniqueSourceCount != 3 || hotTrip[0].QualifiedHot {
-		t.Fatalf("expected 1 free-grouped unqualified event with 3 sources during 预算熔断, got %+v", hotTrip)
+	if len(hotTrip) != 0 {
+		t.Fatalf("unqualified heat_driven candidate during 预算熔断 must stay off /api/events/hot, got %+v", hotTrip)
+	}
+	tripEvID := mustAssertSingleCandidateEventID(t, h, owner, 3)
+	_, tripEvDetailBody := h.DoJSON(owner, http.MethodGet, fmt.Sprintf("/api/events/%d", tripEvID), nil)
+	var tripEvDetail domain.EventDetail
+	_ = json.Unmarshal(tripEvDetailBody, &tripEvDetail)
+	if tripEvDetail.Event.UniqueSourceCount != 3 || tripEvDetail.Event.QualifiedHot {
+		t.Fatalf("expected 1 free-grouped unqualified event with 3 sources during 预算熔断, got %+v", tripEvDetail.Event)
 	}
 
 	// 3. Advance clock +5h to 2027-01-01 01:00 (Asia/Shanghai new calendar month -> budget resets!).
@@ -1067,7 +1104,7 @@ func TestHeatDrivenBudgetCircuitBreakerAndMidFlightResume(t *testing.T) {
 		t.Fatalf("expected Jan budget ($0.25) to trip after 5 paid calls before AI scoring; got %+v", jan1Summary)
 	}
 
-	// Verify event is marked qualified_hot=true, 国际新闻 selection is published, and AI is paused at pending!
+	// Verify event is marked qualified_hot=true, enters /api/events/hot, 国际新闻 selection is published, and AI is paused at pending!
 	_, hotMidBody := h.DoJSON(guest, http.MethodGet, "/api/events/hot", nil)
 	var hotMid []domain.HotEvent
 	_ = json.Unmarshal(hotMidBody, &hotMid)
@@ -1118,4 +1155,99 @@ func TestHeatDrivenBudgetCircuitBreakerAndMidFlightResume(t *testing.T) {
 		t.Fatalf("unexpected paid call totals (duplicate calls detected?): prescreen=%d event_group=%d score=%d write=%d",
 			gotPre, gotGrp, gotSco, gotWri)
 	}
+}
+
+func TestHeatDrivenNotStarvedByUnconfiguredPrescreen(t *testing.T) {
+	h := testkit.NewHarness(t)
+	h.Clock.Set(time.Date(2026, 12, 2, 14, 0, 0, 0, clock.ShanghaiLocation))
+	owner := h.LoginAsOwner()
+	guest := h.NewClient()
+
+	// Create both a per_item interest (with pending material) and a heat_driven interest,
+	// while intentionally leaving the prescreen model UNCONFIGURED!
+	aiID := mustCreateInterest(t, h, owner, map[string]any{
+		"name": "AI", "slug": "ai", "visibility": "public", "selection_mode": "per_item",
+	})
+	worldID := mustCreateInterest(t, h, owner, map[string]any{
+		"name": "国际新闻", "slug": "world", "visibility": "public", "selection_mode": "heat_driven", "heat_min_sources": 2,
+	})
+
+	embedEndpoint := h.HandleExternal("/v1/embeddings", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(openAIEmbeddingResponse([]float32{0.95, 0.31, 0.0}))
+	})
+	llmBase := strings.TrimSuffix(embedEndpoint, "/embeddings")
+
+	h.HandleExternal("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var content string
+		switch req.Model {
+		case "mock-score-model":
+			content = `{"score":80,"reason":"重大新闻"}`
+		case "mock-write-model":
+			content = `{"zh_title":"【国际新闻】未配预筛也能正常精选","zh_summary":"即使预筛模型未配置，热度驱动关注领域仍独立完成评分与写作。","selection_reason":"重大国际新闻"}`
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(openAIChatResponse(content, 200, 100))
+	})
+
+	// Configure ONLY embedding, score, write (leave prescreen unconfigured!).
+	for _, cfg := range []struct{ step, model string }{
+		{"embedding", "BAAI/bge-m3"},
+		{"score", "mock-score-model"},
+		{"write", "mock-write-model"},
+	} {
+		r, b := h.DoJSON(owner, http.MethodPut, "/admin/api/models/"+cfg.step, map[string]any{
+			"base_url": llmBase, "model": cfg.model, "api_key": "sk-test", "enabled": true,
+		})
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("configure %s failed: %d %s", cfg.step, r.StatusCode, string(b))
+		}
+	}
+
+	// Insert a pending per_item material (would hit ErrModelNotConfigured on prescreen) AND 2 heat_driven sources.
+	aiFeed := h.HandleExternalXML("/feeds/ns-ai.xml", `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><item><title>AI待预筛</title><link>https://example.com/ns-ai</link><description>等待预筛</description></item></channel></rss>`)
+	sAI := mustCreateSource(t, h, owner, map[string]any{"name": "AISrc", "kind": "rss", "url": aiFeed, "tier": 1, "interest_ids": []int64{aiID}})
+	_, _ = h.DoJSON(owner, http.MethodPost, fmt.Sprintf("/admin/api/sources/%d/collect", sAI), nil)
+
+	w1 := h.HandleExternalXML("/feeds/ns-w1.xml", `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><item><title>跨国峰会声明一号</title><link>https://example.com/ns-w1</link><description>跨国峰会发布联合声明。</description></item></channel></rss>`)
+	w2 := h.HandleExternalXML("/feeds/ns-w2.xml", `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><item><title>跨国峰会声明二号</title><link>https://example.com/ns-w2</link><description>第二家媒体报道跨国峰会联合声明。</description></item></channel></rss>`)
+	sw1 := mustCreateSource(t, h, owner, map[string]any{"name": "WS1", "kind": "rss", "url": w1, "tier": 1, "interest_ids": []int64{worldID}})
+	sw2 := mustCreateSource(t, h, owner, map[string]any{"name": "WS2", "kind": "rss", "url": w2, "tier": 3, "interest_ids": []int64{worldID}})
+	mustCollectAndRunPipeline(t, h, owner, sw1)
+	mustCollectAndRunPipeline(t, h, owner, sw2)
+
+	_, html := h.GetHTML(guest, "/interests/world")
+	if !strings.Contains(html, "【国际新闻】未配预筛也能正常精选") {
+		t.Fatalf("heat_driven selection must not be starved when prescreen model is unconfigured")
+	}
+}
+
+func mustAssertSingleCandidateEventID(t *testing.T, h *testkit.Harness, owner *http.Client, expectedGroupedCount int) int64 {
+	t.Helper()
+	_, diagBody := h.DoJSON(owner, http.MethodGet, "/admin/api/diagnostics", nil)
+	var diags []domain.MaterialDiagnostic
+	if err := json.Unmarshal(diagBody, &diags); err != nil {
+		t.Fatalf("unmarshal diagnostics: %v", err)
+	}
+	var eventID int64
+	grouped := 0
+	for _, d := range diags {
+		if d.EventGrouping == nil || d.EventGrouping.EventID == nil {
+			continue
+		}
+		grouped++
+		if eventID == 0 {
+			eventID = *d.EventGrouping.EventID
+		} else if *d.EventGrouping.EventID != eventID {
+			t.Fatalf("expected all grouped heat_driven materials in one candidate event (%d), also saw %d", eventID, *d.EventGrouping.EventID)
+		}
+	}
+	if grouped != expectedGroupedCount || eventID == 0 {
+		t.Fatalf("expected %d grouped materials in 1 candidate event, got grouped=%d eventID=%d", expectedGroupedCount, grouped, eventID)
+	}
+	return eventID
 }

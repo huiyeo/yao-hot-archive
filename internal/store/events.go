@@ -381,12 +381,58 @@ func (s *Store) ListHotEvents(ctx context.Context, ownerView bool, now time.Time
 	windowCutoff := now.Add(-time.Duration(domain.HeatWindowHours) * time.Hour)
 	cutoffTS := windowCutoff.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 
+	// Exclude unqualified 热度驱动-only candidate events (1-2 source noise) from 全站热点事件榜 (ADR-0005):
+	// an event enters the leaderboard once it is a 达标热门事件, has an active 精选, or contains a 逐条评分 资料.
 	query := `
 SELECT e.id, e.title, e.summary, e.seed_material_id, e.qualified_hot, e.qualified_hot_at, e.first_seen_at, e.last_activity_at
 FROM events e
 WHERE e.last_activity_at >= ?`
-	if !ownerView {
-		query += ` AND ` + publicEventExistsSQL
+	if ownerView {
+		query += `
+  AND (
+    e.qualified_hot = 1
+    OR EXISTS (
+      SELECT 1
+      FROM event_materials em
+      JOIN material_selections sel ON sel.material_id = em.material_id
+      WHERE em.event_id = e.id AND sel.selected = 1 AND sel.status = 'selected'
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM event_materials em
+      JOIN materials m ON m.id = em.material_id
+      JOIN source_interests si ON si.source_id = m.source_id
+      JOIN interests i ON i.id = si.interest_id
+      WHERE em.event_id = e.id AND i.enabled = 1 AND i.selection_mode = 'per_item'
+    )
+  )`
+	} else {
+		query += `
+  AND ` + publicEventExistsSQL + `
+  AND (
+    EXISTS (
+      SELECT 1
+      FROM event_heat_qualifications q
+      JOIN interests i ON i.id = q.interest_id
+      WHERE q.event_id = e.id AND i.enabled = 1 AND i.visibility = 'public'
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM event_materials em
+      JOIN material_selections sel ON sel.material_id = em.material_id
+      JOIN interests i ON i.id = sel.interest_id
+      WHERE em.event_id = e.id AND sel.selected = 1 AND sel.status = 'selected'
+        AND i.enabled = 1 AND i.visibility = 'public'
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM event_materials em
+      JOIN materials m ON m.id = em.material_id
+      JOIN source_interests si ON si.source_id = m.source_id
+      JOIN interests i ON i.id = si.interest_id
+      WHERE em.event_id = e.id AND i.enabled = 1 AND i.visibility = 'public' AND i.selection_mode = 'per_item'
+    )
+  )`
 	}
 	query += ` ORDER BY e.last_activity_at DESC, e.id DESC`
 
@@ -398,24 +444,10 @@ WHERE e.last_activity_at >= ?`
 
 	var candidates []eventRow
 	for rows.Next() {
-		var (
-			r        eventRow
-			qualInt  int
-			qualTS   string
-			firstTS  string
-			lastTS   string
-		)
-		if err := rows.Scan(&r.id, &r.title, &r.summary, &r.seedMatID, &qualInt, &qualTS, &firstTS, &lastTS); err != nil {
+		r, err := scanEventRow(rows)
+		if err != nil {
 			return nil, err
 		}
-		r.qualifiedHot = qualInt != 0
-		if qualTS != "" {
-			if t := parseTimestamp(qualTS); !t.IsZero() {
-				r.qualifiedHotAt = &t
-			}
-		}
-		r.firstSeenAt = parseTimestamp(firstTS)
-		r.lastActAt = parseTimestamp(lastTS)
 		candidates = append(candidates, r)
 	}
 	if err := rows.Err(); err != nil {
@@ -465,28 +497,13 @@ WHERE e.id = ?`
 		query += ` AND ` + publicEventExistsSQL
 	}
 
-	var (
-		row     eventRow
-		qualInt int
-		qualTS  string
-		firstTS string
-		lastTS  string
-	)
-	err := s.db.QueryRowContext(ctx, query, eventID).Scan(&row.id, &row.title, &row.summary, &row.seedMatID, &qualInt, &qualTS, &firstTS, &lastTS)
+	row, err := scanEventRow(s.db.QueryRowContext(ctx, query, eventID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.EventDetail{}, ErrNotFound
 	}
 	if err != nil {
 		return domain.EventDetail{}, fmt.Errorf("get event %d: %w", eventID, err)
 	}
-	row.qualifiedHot = qualInt != 0
-	if qualTS != "" {
-		if t := parseTimestamp(qualTS); !t.IsZero() {
-			row.qualifiedHotAt = &t
-		}
-	}
-	row.firstSeenAt = parseTimestamp(firstTS)
-	row.lastActAt = parseTimestamp(lastTS)
 
 	hot, err := s.buildHotEvent(ctx, row, ownerView, now)
 	if err != nil {
@@ -508,6 +525,28 @@ WHERE e.id = ?`
 		Selections: selections,
 		Timeline:   timeline,
 	}, nil
+}
+
+func scanEventRow(row scannable) (eventRow, error) {
+	var (
+		r       eventRow
+		qualInt int
+		qualTS  string
+		firstTS string
+		lastTS  string
+	)
+	if err := row.Scan(&r.id, &r.title, &r.summary, &r.seedMatID, &qualInt, &qualTS, &firstTS, &lastTS); err != nil {
+		return eventRow{}, err
+	}
+	r.qualifiedHot = qualInt != 0
+	if qualTS != "" {
+		if t := parseTimestamp(qualTS); !t.IsZero() {
+			r.qualifiedHotAt = &t
+		}
+	}
+	r.firstSeenAt = parseTimestamp(firstTS)
+	r.lastActAt = parseTimestamp(lastTS)
+	return r, nil
 }
 
 func (s *Store) buildHotEvent(ctx context.Context, row eventRow, ownerView bool, now time.Time) (domain.HotEvent, error) {

@@ -120,21 +120,23 @@ func (p *Processor) ProcessPending(ctx context.Context) (domain.PipelineRunSumma
 
 	var summary domain.PipelineRunSummary
 
-	// Phase 0: Zero-cost free vector/lexical grouping for ungrouped 热度驱动 资料 (always runs, even during 预算熔断).
-	if err := p.groupPendingHeatDrivenMaterialsFree(ctx, &summary); err != nil {
-		return summary, err
-	}
-
 	budget, err := p.store.GetBudgetStatus(ctx, p.clk.Now())
 	if err != nil {
 		return summary, err
 	}
+
+	// Phase 0: Zero-cost free vector/lexical grouping for ungrouped 热度驱动 资料 (always runs, even during 预算熔断).
+	if err := p.groupPendingHeatDrivenMaterialsFree(ctx, budget.Tripped, &summary); err != nil {
+		return summary, err
+	}
+
 	if budget.Tripped {
 		summary.BudgetTripped = true
 		return summary, nil
 	}
 
 	var afterID int64
+perItemLoop:
 	for {
 		pending, err := p.store.ListPendingPerItemMaterials(ctx, afterID, pendingBatchSize)
 		if err != nil {
@@ -157,7 +159,8 @@ func (p *Processor) ProcessPending(ctx context.Context) (domain.PipelineRunSumma
 				summary.BudgetTripped = true
 				return summary, nil
 			case outcomeStopBatch:
-				return summary, nil
+				// Unconfigured prescreen/score/write for per_item should not starve independent 热度驱动 work.
+				break perItemLoop
 			}
 			if err != nil {
 				log.Printf("pipeline material %d error: %v", item.Material.ID, err)
@@ -169,8 +172,8 @@ func (p *Processor) ProcessPending(ctx context.Context) (domain.PipelineRunSumma
 		}
 	}
 
-	// Re-sweep ungrouped heat_driven materials whose shared per_item prescreens all blocked/unknown.
-	if err := p.groupPendingHeatDrivenMaterialsFree(ctx, &summary); err != nil {
+	// Re-sweep ungrouped 热度驱动 资料 whose shared 逐条评分 prescreens all blocked/unknown.
+	if err := p.groupPendingHeatDrivenMaterialsFree(ctx, false, &summary); err != nil {
 		return summary, err
 	}
 
@@ -229,15 +232,7 @@ func (p *Processor) processMaterial(ctx context.Context, item store.PendingMater
 			}
 			if errors.Is(err, llm.ErrInvalidModelOutput) {
 				// Persist UNKNOWN so malformed/injected prescreen output does not infinitely re-bill.
-				fallback := make([]domain.PrescreenRecord, 0, len(toPrescreen))
-				for _, it := range toPrescreen {
-					fallback = append(fallback, domain.PrescreenRecord{
-						MaterialID: mat.ID,
-						InterestID: it.ID,
-						Verdict:    domain.PrescreenUnknown,
-						Reason:     "预筛输出校验失败",
-					})
-				}
+				fallback := buildUnknownPrescreenRecords(mat.ID, toPrescreen, "预筛输出校验失败")
 				if saveErr := p.store.SavePrescreenResults(ctx, mat.ID, fallback, p.clk.Now()); saveErr != nil {
 					return outcomeContinue, saveErr
 				}
@@ -246,15 +241,7 @@ func (p *Processor) processMaterial(ctx context.Context, item store.PendingMater
 				return outcomeContinue, err
 			}
 		} else {
-			recs := make([]domain.PrescreenRecord, 0, len(decisions))
-			for _, d := range decisions {
-				recs = append(recs, domain.PrescreenRecord{
-					MaterialID: mat.ID,
-					InterestID: d.InterestID,
-					Verdict:    d.Verdict,
-					Reason:     d.Reason,
-				})
-			}
+			recs := prescreenDecisionsToRecords(mat.ID, decisions)
 			if err := p.store.SavePrescreenResults(ctx, mat.ID, recs, p.clk.Now()); err != nil {
 				return outcomeContinue, err
 			}
@@ -295,6 +282,55 @@ func (p *Processor) processMaterial(ctx context.Context, item store.PendingMater
 	return outcomeContinue, nil
 }
 
+func (p *Processor) dedupSelectionIfEventAlreadySelected(
+	ctx context.Context,
+	eventID, materialID, interestID int64,
+	reason string,
+	summary *domain.PipelineRunSummary,
+) (bool, error) {
+	if eventID <= 0 {
+		return false, nil
+	}
+	alreadySelected, err := p.store.HasSelectedMaterialInEvent(ctx, eventID, interestID)
+	if err != nil {
+		return false, err
+	}
+	if !alreadySelected {
+		return false, nil
+	}
+	if err := p.store.MarkSelectionDeduped(ctx, materialID, interestID, reason, p.clk.Now()); err != nil {
+		return false, err
+	}
+	summary.Deduped++
+	return true, nil
+}
+
+func buildUnknownPrescreenRecords(materialID int64, interests []domain.Interest, reason string) []domain.PrescreenRecord {
+	out := make([]domain.PrescreenRecord, 0, len(interests))
+	for _, it := range interests {
+		out = append(out, domain.PrescreenRecord{
+			MaterialID: materialID,
+			InterestID: it.ID,
+			Verdict:    domain.PrescreenUnknown,
+			Reason:     reason,
+		})
+	}
+	return out
+}
+
+func prescreenDecisionsToRecords(materialID int64, decisions []llm.PrescreenDecision) []domain.PrescreenRecord {
+	out := make([]domain.PrescreenRecord, 0, len(decisions))
+	for _, d := range decisions {
+		out = append(out, domain.PrescreenRecord{
+			MaterialID: materialID,
+			InterestID: d.InterestID,
+			Verdict:    d.Verdict,
+			Reason:     d.Reason,
+		})
+	}
+	return out
+}
+
 func (p *Processor) processSelection(
 	ctx context.Context,
 	mat domain.Material,
@@ -311,17 +347,15 @@ func (p *Processor) processSelection(
 		grouping != nil &&
 		grouping.EventID != nil &&
 		grouping.Relation == domain.EventRelationSameOccurrence {
-		alreadySelected, err := p.store.HasSelectedMaterialInEvent(ctx, *grouping.EventID, it.ID)
+		deduped, err := p.dedupSelectionIfEventAlreadySelected(
+			ctx, *grouping.EventID, mat.ID, it.ID,
+			"同一事件在本关注领域已有精选，同次报道仅归入事件", summary,
+		)
 		if err != nil {
-			log.Printf("pipeline check event dedup (%d,%d): %v", *grouping.EventID, it.ID, err)
+			log.Printf("pipeline check/mark event dedup (%d,%d): %v", *grouping.EventID, it.ID, err)
 			return outcomeContinue
 		}
-		if alreadySelected {
-			if err := p.store.MarkSelectionDeduped(ctx, mat.ID, it.ID, "同一事件在本关注领域已有精选，同次报道仅归入事件", p.clk.Now()); err != nil {
-				log.Printf("pipeline mark deduped (%d,%d): %v", mat.ID, it.ID, err)
-			} else {
-				summary.Deduped++
-			}
+		if deduped {
 			return outcomeContinue
 		}
 	}

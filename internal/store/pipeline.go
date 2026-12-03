@@ -119,6 +119,17 @@ func (s *Store) SavePrescreenResults(ctx context.Context, materialID int64, reco
 	}
 	defer tx.Rollback()
 
+	if err := savePrescreenRecordsTx(ctx, tx, materialID, records, ts); err != nil {
+		return err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit prescreens: %w", err)
+	}
+	return nil
+}
+
+func savePrescreenRecordsTx(ctx context.Context, tx *sql.Tx, materialID int64, records []domain.PrescreenRecord, ts string) error {
 	for _, rec := range records {
 		if !rec.Verdict.Valid() {
 			return fmt.Errorf("invalid prescreen verdict %q", rec.Verdict)
@@ -144,10 +155,6 @@ INSERT OR IGNORE INTO material_selections (
 				return fmt.Errorf("init selection (%d,%d): %w", materialID, rec.InterestID, err)
 			}
 		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit prescreens: %w", err)
 	}
 	return nil
 }

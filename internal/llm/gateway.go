@@ -312,12 +312,12 @@ func (g *Gateway) ReviewEventGroup(ctx context.Context, mat domain.Material, can
 
 // ReviewHeatEventMembers invokes the paid event_group model to verify member cohesion of a
 // 热度驱动 candidate 事件 after it reaches the 48-hour independent 信源 threshold, filtering
-// out mis-merged unrelated articles and multi-event roundups before qualification & scoring.
+// out mis-merged unrelated materials and multi-event roundups before qualification & scoring.
 func (g *Gateway) ReviewHeatEventMembers(
 	ctx context.Context,
 	anchorMaterialID, interestID int64,
 	eventTitle, eventSummary string,
-	members []EventMemberPromptItem,
+	members []EventMemberPromptEntry,
 ) (EventMemberReviewDecision, error) {
 	if len(members) == 0 {
 		return EventMemberReviewDecision{}, nil
@@ -337,7 +337,7 @@ func (g *Gateway) ReviewHeatEventMembers(
 	return parseEventMemberReviewDecision(raw, members)
 }
 
-func parseEventMemberReviewDecision(raw string, members []EventMemberPromptItem) (EventMemberReviewDecision, error) {
+func parseEventMemberReviewDecision(raw string, members []EventMemberPromptEntry) (EventMemberReviewDecision, error) {
 	var parsed struct {
 		EventTitle         string  `json:"event_title"`
 		EventSummary       string  `json:"event_summary"`
@@ -357,7 +357,6 @@ func parseEventMemberReviewDecision(raw string, members []EventMemberPromptItem)
 
 	roundupSet := make(map[int64]struct{})
 	removeSet := make(map[int64]struct{})
-	keepSet := make(map[int64]struct{})
 
 	for _, id := range parsed.RoundupMaterialIDs {
 		if _, ok := allowed[id]; ok {
@@ -371,19 +370,8 @@ func parseEventMemberReviewDecision(raw string, members []EventMemberPromptItem)
 			}
 		}
 	}
-	for _, id := range parsed.KeepMaterialIDs {
-		if _, ok := allowed[id]; ok {
-			if _, isRoundup := roundupSet[id]; isRoundup {
-				continue
-			}
-			if _, isRemove := removeSet[id]; isRemove {
-				continue
-			}
-			keepSet[id] = struct{}{}
-		}
-	}
 
-	// Preserve deterministic member order; any member omitted from all 3 lists defaults to kept.
+	// Preserve deterministic member order; any member not explicitly removed or marked roundup stays kept.
 	var keep, remove, roundup []int64
 	for _, m := range members {
 		id := m.MaterialID

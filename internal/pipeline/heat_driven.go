@@ -7,7 +7,6 @@ import (
 	"log"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/huiyeo/yao-hot/internal/domain"
 	"github.com/huiyeo/yao-hot/internal/llm"
@@ -19,6 +18,10 @@ const (
 	// Thresholds for zero-cost automatic event grouping in 热度驱动 关注领域 (ADR-0005).
 	heatAutoGroupVectorThreshold  = 0.78
 	heatAutoGroupLexicalThreshold = 0.35
+	// Cap member count sent to a single member review prompt to bound memory and tokens (ADR-0003).
+	maxMemberReviewPromptCount = 24
+	// Sub-batch size for amortized 14-day candidate scanning during batch free grouping.
+	freeGroupScanBatchSize = 25
 )
 
 // lockMaterial serializes embed + free-grouping work for a single 资料 ID so ingest callbacks
@@ -47,20 +50,25 @@ func (p *Processor) lockMaterial(materialID int64) func() {
 
 // OnMaterialPersisted runs free post-ingest enrichment for each newly inserted 资料:
 // 1. Compute and persist the free embedding vector (never charges paid budget).
-// 2. For 资料 mounted exclusively to 热度驱动 关注领域, immediately group into a recent 14-day
-//    global 事件 via vector similarity (or lexical overlap fallback) with zero paid model calls.
+// 2. For 资料 mounted exclusively to 热度驱动 关注领域 (or dual-mounted during 预算熔断),
+//    immediately group into a recent 14-day global 事件 via vector similarity (or lexical fallback)
+//    with zero paid model calls.
 func (p *Processor) OnMaterialPersisted(ctx context.Context, mat domain.Material) {
 	if mat.ID <= 0 {
 		return
 	}
-	heatOnly, err := p.store.IsHeatDrivenOnlySource(ctx, mat.SourceID)
+	shouldFreeGroup, err := p.shouldFreeGroupOnIngest(ctx, mat.SourceID)
 	if err != nil {
 		log.Printf("check heat_driven source for material %d: %v", mat.ID, err)
+		unlock := p.lockMaterial(mat.ID)
 		p.EmbedMaterial(ctx, mat)
+		unlock()
 		return
 	}
-	if !heatOnly {
+	if !shouldFreeGroup {
+		unlock := p.lockMaterial(mat.ID)
 		p.EmbedMaterial(ctx, mat)
+		unlock()
 		return
 	}
 	if _, err := p.ensureEmbeddedAndGroupHeatDrivenFree(ctx, mat); err != nil {
@@ -68,37 +76,109 @@ func (p *Processor) OnMaterialPersisted(ctx context.Context, mat domain.Material
 	}
 }
 
+func (p *Processor) shouldFreeGroupOnIngest(ctx context.Context, sourceID int64) (bool, error) {
+	heatOnly, err := p.store.IsHeatDrivenOnlySource(ctx, sourceID)
+	if err != nil {
+		return false, err
+	}
+	if heatOnly {
+		return true, nil
+	}
+	// During 预算熔断, dual-mounted 热度驱动 sources also group immediately without waiting for paused 预筛.
+	hasHeat, err := p.store.HasEnabledHeatDrivenInterest(ctx, sourceID)
+	if err != nil || !hasHeat {
+		return false, err
+	}
+	budget, err := p.store.GetBudgetStatus(ctx, p.clk.Now())
+	if err != nil {
+		return false, err
+	}
+	return budget.Tripped, nil
+}
+
 // groupPendingHeatDrivenMaterialsFree sweeps any ungrouped 热度驱动 资料 in bounded batches using
-// ONLY free vector similarity / lexical overlap. It intentionally runs even during 预算熔断.
-func (p *Processor) groupPendingHeatDrivenMaterialsFree(ctx context.Context, summary *domain.PipelineRunSummary) error {
+// ONLY free vector similarity / lexical overlap, amortizing the 14-day candidate scan per sub-batch
+// (ADR-0003). It intentionally runs even during 预算熔断.
+func (p *Processor) groupPendingHeatDrivenMaterialsFree(ctx context.Context, budgetTripped bool, summary *domain.PipelineRunSummary) error {
 	var afterID int64
 	for {
-		batch, err := p.store.ListUngroupedHeatDrivenMaterials(ctx, afterID, pendingBatchSize)
+		batch, err := p.store.ListUngroupedHeatDrivenMaterials(ctx, afterID, pendingBatchSize, budgetTripped)
 		if err != nil {
 			return err
 		}
 		if len(batch) == 0 {
 			return nil
 		}
-		for _, mat := range batch {
-			if ctx.Err() != nil {
-				return ctx.Err()
+
+		for start := 0; start < len(batch); start += freeGroupScanBatchSize {
+			end := start + freeGroupScanBatchSize
+			if end > len(batch) {
+				end = len(batch)
 			}
-			afterID = mat.ID
-			grouped, err := p.ensureEmbeddedAndGroupHeatDrivenFree(ctx, mat)
-			if err != nil {
-				log.Printf("free heat_driven grouping for material %d failed: %v", mat.ID, err)
-				continue
+			chunk := batch[start:end]
+			for _, mat := range chunk {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				afterID = mat.ID
+				// Ensure free embedding exists before acquiring freeGroupMu for the chunk.
+				unlock := p.lockMaterial(mat.ID)
+				if vec, _, embErr := p.store.GetMaterialEmbedding(ctx, mat.ID); embErr == nil && len(vec) == 0 {
+					p.EmbedMaterial(ctx, mat)
+				}
+				unlock()
 			}
-			if grouped {
-				summary.HeatGrouped++
-				summary.GroupedEvents++
+
+			if err := p.groupHeatDrivenChunkFree(ctx, chunk, summary); err != nil {
+				return err
 			}
 		}
+
 		if len(batch) < pendingBatchSize {
 			return nil
 		}
 	}
+}
+
+type cachedFreeCandidate struct {
+	cand  domain.EventCandidate
+	count int
+}
+
+func (p *Processor) groupHeatDrivenChunkFree(ctx context.Context, chunk []domain.Material, summary *domain.PipelineRunSummary) error {
+	p.freeGroupMu.Lock()
+	defer p.freeGroupMu.Unlock()
+
+	now := p.clk.Now()
+	cutoff := now.Add(-time.Duration(domain.EventRecallWindowDays) * 24 * time.Hour)
+	recent, err := p.store.ListRecentEventCandidates(ctx, cutoff)
+	if err != nil {
+		return err
+	}
+	cache := make([]cachedFreeCandidate, len(recent))
+	for i, c := range recent {
+		cnt := 0
+		if len(c.EmbeddingVector) > 0 {
+			cnt = 1
+		}
+		cache[i] = cachedFreeCandidate{cand: c, count: cnt}
+	}
+
+	for _, mat := range chunk {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		grouped, err := p.groupSingleMaterialWithCacheLocked(ctx, mat, &cache, now)
+		if err != nil {
+			log.Printf("free heat_driven grouping for material %d failed: %v", mat.ID, err)
+			continue
+		}
+		if grouped {
+			summary.HeatGrouped++
+			summary.GroupedEvents++
+		}
+	}
+	return nil
 }
 
 // ensureEmbeddedAndGroupHeatDrivenFree guarantees that a 热度驱动 资料 computes its free embedding
@@ -114,26 +194,16 @@ func (p *Processor) ensureEmbeddedAndGroupHeatDrivenFree(ctx context.Context, ma
 		return false, nil
 	}
 
-	matVec, matModel, err := p.store.GetMaterialEmbedding(ctx, mat.ID)
+	matVec, _, err := p.store.GetMaterialEmbedding(ctx, mat.ID)
 	if err != nil {
 		return false, err
 	}
 	if len(matVec) == 0 {
 		p.EmbedMaterial(ctx, mat)
-		matVec, matModel, err = p.store.GetMaterialEmbedding(ctx, mat.ID)
-		if err != nil {
-			return false, err
-		}
 	}
 
 	p.freeGroupMu.Lock()
 	defer p.freeGroupMu.Unlock()
-
-	if existing, err := p.store.GetMaterialEventGrouping(ctx, mat.ID); err != nil {
-		return false, err
-	} else if existing != nil {
-		return false, nil
-	}
 
 	now := p.clk.Now()
 	cutoff := now.Add(-time.Duration(domain.EventRecallWindowDays) * 24 * time.Hour)
@@ -141,8 +211,31 @@ func (p *Processor) ensureEmbeddedAndGroupHeatDrivenFree(ctx context.Context, ma
 	if err != nil {
 		return false, err
 	}
+	cache := make([]cachedFreeCandidate, len(recent))
+	for i, c := range recent {
+		cache[i] = cachedFreeCandidate{cand: c, count: 1}
+	}
+	return p.groupSingleMaterialWithCacheLocked(ctx, mat, &cache, now)
+}
 
-	best, matched := findBestFreeEventCandidate(mat, matVec, matModel, recent)
+func (p *Processor) groupSingleMaterialWithCacheLocked(
+	ctx context.Context,
+	mat domain.Material,
+	cache *[]cachedFreeCandidate,
+	now time.Time,
+) (bool, error) {
+	if existing, err := p.store.GetMaterialEventGrouping(ctx, mat.ID); err != nil {
+		return false, err
+	} else if existing != nil {
+		return false, nil
+	}
+
+	matVec, matModel, err := p.store.GetMaterialEmbedding(ctx, mat.ID)
+	if err != nil {
+		return false, err
+	}
+
+	bestIdx, best, matched := findBestFreeEventCandidate(mat, matVec, matModel, *cache)
 	if matched {
 		modeLabel := "向量"
 		if best.RecallMode == domain.RecallModeLexical {
@@ -159,18 +252,36 @@ func (p *Processor) ensureEmbeddedAndGroupHeatDrivenFree(ctx context.Context, ma
 			Reason:          fmt.Sprintf("热度驱动免付费%s归组（相似度 %.2f）", modeLabel, best.Similarity),
 			Now:             now,
 		})
-		return err == nil, err
+		if err != nil {
+			return false, err
+		}
+		// Update in-memory centroid cache so subsequent materials in the same chunk see fresh state.
+		entry := &(*cache)[bestIdx]
+		if len(matVec) > 0 && matModel != "" {
+			if entry.cand.EmbeddingModel == matModel && len(entry.cand.EmbeddingVector) == len(matVec) {
+				entry.cand.EmbeddingVector = vector.RunningMean(entry.cand.EmbeddingVector, entry.count, matVec)
+				entry.count++
+			} else {
+				entry.cand.EmbeddingModel = matModel
+				entry.cand.EmbeddingVector = matVec
+				entry.count = 1
+			}
+		}
+		if mat.CollectedAt.After(entry.cand.LastActivityAt) {
+			entry.cand.LastActivityAt = mat.CollectedAt
+		}
+		return true, nil
 	}
 
 	recallMode := domain.RecallModeNone
-	if len(recent) > 0 {
+	if len(*cache) > 0 {
 		if len(matVec) > 0 && matModel != "" {
 			recallMode = domain.RecallModeVector
 		} else {
 			recallMode = domain.RecallModeLexical
 		}
 	}
-	_, err = p.store.CreateEventWithMaterial(ctx, store.EventGroupingWrite{
+	saved, err := p.store.CreateEventWithMaterial(ctx, store.EventGroupingWrite{
 		Material:        mat,
 		Title:           mat.Title,
 		EmbeddingModel:  matModel,
@@ -180,45 +291,72 @@ func (p *Processor) ensureEmbeddedAndGroupHeatDrivenFree(ctx context.Context, ma
 		Reason:          "热度驱动免付费初建事件",
 		Now:             now,
 	})
-	return err == nil, err
+	if err != nil {
+		return false, err
+	}
+	if saved.EventID != nil {
+		*cache = append(*cache, cachedFreeCandidate{
+			cand: domain.EventCandidate{
+				ID:              *saved.EventID,
+				Title:           saved.EventTitle,
+				Summary:         mat.Body,
+				EmbeddingModel:  matModel,
+				EmbeddingVector: matVec,
+				LastActivityAt:  saved.OccurredAt,
+			},
+			count: 1,
+		})
+	}
+	return true, nil
 }
 
+// findBestFreeEventCandidate selects the best matching candidate 事件 within the 14-day window.
+// Vector similarity matches (cosine >= 0.78) are strictly prioritized over lexical overlap fallback
+// matches (Dice >= 0.35) so raw scores from different scales never compete directly.
 func findBestFreeEventCandidate(
 	mat domain.Material,
 	matVec []float32,
 	matModel string,
-	recent []domain.EventCandidate,
-) (domain.EventCandidate, bool) {
+	recent []cachedFreeCandidate,
+) (int, domain.EventCandidate, bool) {
 	useVector := len(matVec) > 0 && matModel != ""
 	var (
-		best    domain.EventCandidate
-		matched bool
+		bestVecIdx  = -1
+		bestVec     domain.EventCandidate
+		bestLexIdx  = -1
+		bestLex     domain.EventCandidate
 	)
-	for _, cand := range recent {
-		var sim float64
-		var mode domain.RecallMode
-		var ok bool
-
+	for i, entry := range recent {
+		cand := entry.cand
 		if useVector && cand.EmbeddingModel == matModel && len(cand.EmbeddingVector) == len(matVec) {
-			sim = vector.CosineSimilarity(matVec, cand.EmbeddingVector)
-			mode = domain.RecallModeVector
-			ok = sim >= heatAutoGroupVectorThreshold
-		} else {
-			sim = vector.LexicalSimilarity(mat.Title, mat.Body, cand.Title, cand.Summary)
-			mode = domain.RecallModeLexical
-			ok = sim >= heatAutoGroupLexicalThreshold
-		}
-		if !ok {
+			sim := vector.CosineSimilarity(matVec, cand.EmbeddingVector)
+			if sim >= heatAutoGroupVectorThreshold {
+				if bestVecIdx < 0 || sim > bestVec.Similarity || (sim == bestVec.Similarity && cand.LastActivityAt.After(bestVec.LastActivityAt)) {
+					cand.Similarity = sim
+					cand.RecallMode = domain.RecallModeVector
+					bestVec = cand
+					bestVecIdx = i
+				}
+			}
 			continue
 		}
-		if !matched || sim > best.Similarity || (sim == best.Similarity && cand.LastActivityAt.After(best.LastActivityAt)) {
-			cand.Similarity = sim
-			cand.RecallMode = mode
-			best = cand
-			matched = true
+		lex := vector.LexicalSimilarity(mat.Title, mat.Body, cand.Title, cand.Summary)
+		if lex >= heatAutoGroupLexicalThreshold {
+			if bestLexIdx < 0 || lex > bestLex.Similarity || (lex == bestLex.Similarity && cand.LastActivityAt.After(bestLex.LastActivityAt)) {
+				cand.Similarity = lex
+				cand.RecallMode = domain.RecallModeLexical
+				bestLex = cand
+				bestLexIdx = i
+			}
 		}
 	}
-	return best, matched
+	if bestVecIdx >= 0 {
+		return bestVecIdx, bestVec, true
+	}
+	if bestLexIdx >= 0 {
+		return bestLexIdx, bestLex, true
+	}
+	return -1, domain.EventCandidate{}, false
 }
 
 // processHeatDrivenEvents evaluates all 热度驱动 candidate 事件 that reached the 48-hour independent
@@ -226,6 +364,7 @@ func findBestFreeEventCandidate(
 // 1. Reviews unreviewed event members with the paid event_group model and re-verifies threshold.
 // 2. Marks confirmed events as "达标热门事件" and picks the best 代表资料 (higher tier, fuller body).
 // 3. Runs dual independent blind scoring and Chinese writing under the 热度驱动 关注领域's rules.
+// 4. Triggers one cross-domain 预筛 against eligible 逐条评分 关注领域 after representative writing completes.
 func (p *Processor) processHeatDrivenEvents(ctx context.Context, summary *domain.PipelineRunSummary) (stepOutcome, error) {
 	now := p.clk.Now()
 	candidates, err := p.store.ListHeatDrivenCandidates(ctx, now)
@@ -270,7 +409,6 @@ func (p *Processor) processSingleHeatCandidate(
 
 	sel, err := p.store.GetSelection(ctx, repMat.ID, cand.Interest.ID)
 	if errors.Is(err, store.ErrNotFound) {
-		// Ensure selection row exists in case of partial recovery.
 		if _, markErr := p.store.MarkHeatEventQualified(ctx, cand.EventID, cand.Interest.ID, repMat.ID, qual.UniqueSourceCount, now); markErr != nil {
 			return outcomeContinue, markErr
 		}
@@ -281,17 +419,14 @@ func (p *Processor) processSingleHeatCandidate(
 	}
 
 	if sel.Status == domain.SelectionStatusPending || sel.Status == domain.SelectionStatusScored {
-		// Avoid duplicate selection if this event already has a 精选 in the same 热度驱动 关注领域.
-		alreadySelected, checkErr := p.store.HasSelectedMaterialInEvent(ctx, cand.EventID, cand.Interest.ID)
+		deduped, checkErr := p.dedupSelectionIfEventAlreadySelected(
+			ctx, cand.EventID, repMat.ID, cand.Interest.ID,
+			"同一事件在本关注领域已有精选", summary,
+		)
 		if checkErr != nil {
 			return outcomeContinue, checkErr
 		}
-		if alreadySelected {
-			if err := p.store.MarkSelectionDeduped(ctx, repMat.ID, cand.Interest.ID, "同一事件在本关注领域已有精选", p.clk.Now()); err != nil {
-				return outcomeContinue, err
-			}
-			summary.Deduped++
-		} else {
+		if !deduped {
 			if outcome := p.processSelection(ctx, repMat, cand.Interest, sel, nil, summary); outcome != outcomeContinue {
 				return outcome, nil
 			}
@@ -349,19 +484,15 @@ func (p *Processor) runCrossDomainDiscovery(
 
 	decisions, err := p.gateway.Prescreen(ctx, prescreenMat, targets)
 	if err != nil {
-		if outcome, handled := classifyBatchStopError(err); handled {
-			return outcome, nil
+		if errors.Is(err, llm.ErrBudgetTripped) {
+			return outcomeBudgetTripped, nil
+		}
+		if errors.Is(err, llm.ErrModelNotConfigured) {
+			// Unconfigured prescreen should defer cross-domain checks without starving other 热度驱动 events.
+			return outcomeContinue, nil
 		}
 		if errors.Is(err, llm.ErrInvalidModelOutput) {
-			fallback := make([]domain.PrescreenRecord, 0, len(targets))
-			for _, it := range targets {
-				fallback = append(fallback, domain.PrescreenRecord{
-					MaterialID: repMat.ID,
-					InterestID: it.ID,
-					Verdict:    domain.PrescreenUnknown,
-					Reason:     "跨界预筛输出校验失败",
-				})
-			}
+			fallback := buildUnknownPrescreenRecords(repMat.ID, targets, "跨界预筛输出校验失败")
 			if saveErr := p.store.SaveCrossDomainCheckResults(ctx, eventID, heatInterestID, repMat.ID, fallback, p.clk.Now()); saveErr != nil {
 				return outcomeContinue, saveErr
 			}
@@ -371,19 +502,13 @@ func (p *Processor) runCrossDomainDiscovery(
 		return outcomeContinue, err
 	}
 
-	recs := make([]domain.PrescreenRecord, 0, len(decisions))
-	passedTargets := make([]domain.Interest, 0, len(decisions))
+	recs := prescreenDecisionsToRecords(repMat.ID, decisions)
 	targetByID := make(map[int64]domain.Interest, len(targets))
 	for _, it := range targets {
 		targetByID[it.ID] = it
 	}
+	passedTargets := make([]domain.Interest, 0, len(decisions))
 	for _, d := range decisions {
-		recs = append(recs, domain.PrescreenRecord{
-			MaterialID: repMat.ID,
-			InterestID: d.InterestID,
-			Verdict:    d.Verdict,
-			Reason:     d.Reason,
-		})
 		if d.Verdict == domain.PrescreenPass {
 			if it, ok := targetByID[d.InterestID]; ok {
 				passedTargets = append(passedTargets, it)
@@ -418,18 +543,16 @@ func (p *Processor) processCrossDomainSelection(
 	sel domain.MaterialSelection,
 	summary *domain.PipelineRunSummary,
 ) stepOutcome {
-	if eventID > 0 && (sel.Status == domain.SelectionStatusPending || sel.Status == domain.SelectionStatusScored) {
-		alreadySelected, err := p.store.HasSelectedMaterialInEvent(ctx, eventID, target.ID)
+	if sel.Status == domain.SelectionStatusPending || sel.Status == domain.SelectionStatusScored {
+		deduped, err := p.dedupSelectionIfEventAlreadySelected(
+			ctx, eventID, repMat.ID, target.ID,
+			"同一事件在该逐条评分关注领域已有精选", summary,
+		)
 		if err != nil {
-			log.Printf("cross-domain check event dedup (%d,%d): %v", eventID, target.ID, err)
+			log.Printf("cross-domain check/mark event dedup (%d,%d): %v", eventID, target.ID, err)
 			return outcomeContinue
 		}
-		if alreadySelected {
-			if err := p.store.MarkSelectionDeduped(ctx, repMat.ID, target.ID, "同一事件在该逐条评分关注领域已有精选", p.clk.Now()); err != nil {
-				log.Printf("cross-domain mark deduped (%d,%d): %v", repMat.ID, target.ID, err)
-			} else {
-				summary.Deduped++
-			}
+		if deduped {
 			return outcomeContinue
 		}
 	}
@@ -479,13 +602,13 @@ func (p *Processor) verifyAndQualifyHeatEvent(
 	if err != nil {
 		return nil, outcomeContinue, err
 	}
-	uniqueCount := countUniqueSourcesInInterest(members)
+	uniqueCount := countUniqueSources(members)
 	if uniqueCount < minSources {
 		return nil, outcomeContinue, nil
 	}
 
-	// Step 1: If any 48h member has not yet been reviewed and event_group model is configured,
-	// review event membership to filter out vector/lexical false merges and roundups.
+	// Step 1: If any 48h member mounted to this 热度驱动 关注领域 has not yet been reviewed and
+	// event_group model is configured, review member cohesion to filter false merges and roundups.
 	if hasUnreviewedMembers(members) {
 		groupCfg, cfgErr := p.store.GetModelConfig(ctx, domain.ModelStepEventGroup)
 		if cfgErr != nil {
@@ -496,28 +619,36 @@ func (p *Processor) verifyAndQualifyHeatEvent(
 			if infoErr != nil {
 				return nil, outcomeContinue, infoErr
 			}
-			anchorRep, _ := pickRepresentativeMaterial(members)
-			promptItems := make([]llm.EventMemberPromptItem, 0, len(members))
-			for _, m := range members {
-				promptItems = append(promptItems, llm.EventMemberPromptItem{
-					MaterialID: m.Material.ID,
-					Title:      m.Material.Title,
-					Body:       m.Material.Body,
+			// Never let a private 热度驱动 interest overwrite global event text that guests might view.
+			allowTextUpdate := it.Visibility == domain.VisibilityPublic
+			anchorRep, _ := pickRepresentativeMember(members)
+			reviewSlice := selectMembersForReviewPrompt(members, maxMemberReviewPromptCount)
+			promptEntries := make([]llm.EventMemberPromptEntry, 0, len(reviewSlice))
+			for _, m := range reviewSlice {
+				promptEntries = append(promptEntries, llm.EventMemberPromptEntry{
+					MaterialID: m.MaterialID,
+					Title:      m.Title,
+					Body:       m.BodyExcerpt,
 				})
 			}
 
-			dec, revErr := p.gateway.ReviewHeatEventMembers(ctx, anchorRep.ID, it.ID, evTitle, evSummary, promptItems)
+			dec, revErr := p.gateway.ReviewHeatEventMembers(ctx, anchorRep.MaterialID, it.ID, evTitle, evSummary, promptEntries)
 			if revErr != nil {
-				if outcome, handled := classifyBatchStopError(revErr); handled {
-					return nil, outcome, nil
+				if errors.Is(revErr, llm.ErrBudgetTripped) {
+					return nil, outcomeBudgetTripped, nil
+				}
+				if errors.Is(revErr, llm.ErrModelNotConfigured) {
+					return nil, outcomeContinue, nil
 				}
 				if errors.Is(revErr, llm.ErrInvalidModelOutput) {
-					// Avoid infinite re-billing on malformed review output by marking current members reviewed.
 					keepAll := make([]int64, 0, len(members))
 					for _, m := range members {
-						keepAll = append(keepAll, m.Material.ID)
+						keepAll = append(keepAll, m.MaterialID)
 					}
-					if applyErr := p.store.ApplyHeatEventMemberReview(ctx, eventID, keepAll, nil, nil, "", "", "成员复核输出校验失败，维持原归组", p.clk.Now()); applyErr != nil {
+					p.freeGroupMu.Lock()
+					applyErr := p.store.ApplyHeatEventMemberReview(ctx, eventID, keepAll, nil, nil, "", "", "成员复核输出校验失败，维持原归组", false, p.clk.Now())
+					p.freeGroupMu.Unlock()
+					if applyErr != nil {
 						return nil, outcomeContinue, applyErr
 					}
 					log.Printf("heat event %d member review invalid output, keeping existing members: %v", eventID, revErr)
@@ -525,21 +656,24 @@ func (p *Processor) verifyAndQualifyHeatEvent(
 					return nil, outcomeContinue, revErr
 				}
 			} else {
-				if applyErr := p.store.ApplyHeatEventMemberReview(
+				p.freeGroupMu.Lock()
+				applyErr := p.store.ApplyHeatEventMemberReview(
 					ctx, eventID,
 					dec.KeepMaterialIDs, dec.RemoveMaterialIDs, dec.RoundupMaterialIDs,
-					dec.EventTitle, dec.EventSummary, dec.Reason, p.clk.Now(),
-				); applyErr != nil {
+					dec.EventTitle, dec.EventSummary, dec.Reason, allowTextUpdate, p.clk.Now(),
+				)
+				p.freeGroupMu.Unlock()
+				if applyErr != nil {
 					return nil, outcomeContinue, applyErr
 				}
 			}
 
-			// Re-load 48h members and re-verify independent source count after filtering false merges!
+			// Re-load 48h members and re-verify independent source count after filtering false merges.
 			members, err = p.store.ListHeatEventMembers48h(ctx, eventID, it.ID, now)
 			if err != nil {
 				return nil, outcomeContinue, err
 			}
-			uniqueCount = countUniqueSourcesInInterest(members)
+			uniqueCount = countUniqueSources(members)
 			if uniqueCount < minSources {
 				return nil, outcomeContinue, nil
 			}
@@ -547,13 +681,13 @@ func (p *Processor) verifyAndQualifyHeatEvent(
 	}
 
 	// Step 2: Pick 代表资料 (higher 信源等级 first, then more complete body).
-	repMat, ok := pickRepresentativeMaterial(members)
+	repMember, ok := pickRepresentativeMember(members)
 	if !ok {
 		return nil, outcomeContinue, nil
 	}
 
 	// Step 3: Mark as "达标热门事件" and persist heat qualification + pending selection.
-	qual, err := p.store.MarkHeatEventQualified(ctx, eventID, it.ID, repMat.ID, uniqueCount, p.clk.Now())
+	qual, err := p.store.MarkHeatEventQualified(ctx, eventID, it.ID, repMember.MaterialID, uniqueCount, p.clk.Now())
 	if err != nil {
 		return nil, outcomeContinue, err
 	}
@@ -561,12 +695,44 @@ func (p *Processor) verifyAndQualifyHeatEvent(
 	return &qual, outcomeContinue, nil
 }
 
-func countUniqueSourcesInInterest(members []store.HeatEventMember) int {
+func selectMembersForReviewPrompt(members []store.HeatEventMember, maxCount int) []store.HeatEventMember {
+	if maxCount <= 0 || len(members) <= maxCount {
+		return members
+	}
+	// Prioritize unreviewed members and the representative anchor while keeping prompt bounded (ADR-0003).
+	out := make([]store.HeatEventMember, 0, maxCount)
+	seen := make(map[int64]struct{}, maxCount)
+	if rep, ok := pickRepresentativeMember(members); ok {
+		out = append(out, rep)
+		seen[rep.MaterialID] = struct{}{}
+	}
+	for _, m := range members {
+		if len(out) >= maxCount {
+			break
+		}
+		if !m.Reviewed {
+			if _, ok := seen[m.MaterialID]; !ok {
+				out = append(out, m)
+				seen[m.MaterialID] = struct{}{}
+			}
+		}
+	}
+	for _, m := range members {
+		if len(out) >= maxCount {
+			break
+		}
+		if _, ok := seen[m.MaterialID]; !ok {
+			out = append(out, m)
+			seen[m.MaterialID] = struct{}{}
+		}
+	}
+	return out
+}
+
+func countUniqueSources(members []store.HeatEventMember) int {
 	seen := make(map[int64]struct{}, len(members))
 	for _, m := range members {
-		if m.InInterest {
-			seen[m.Material.SourceID] = struct{}{}
-		}
+		seen[m.SourceID] = struct{}{}
 	}
 	return len(seen)
 }
@@ -580,40 +746,30 @@ func hasUnreviewedMembers(members []store.HeatEventMember) bool {
 	return false
 }
 
-// pickRepresentativeMaterial chooses the single 代表资料 from 48h event members mounted to the
+// pickRepresentativeMember chooses the single 代表资料 from 48h event members mounted to the
 // 热度驱动 关注领域: higher 信源等级 (tier 1 > tier 2 > tier 3) first, then more complete body.
-func pickRepresentativeMaterial(members []store.HeatEventMember) (domain.Material, bool) {
-	var (
-		best    store.HeatEventMember
-		bestLen int
-		found   bool
-	)
-	for _, m := range members {
-		if !m.InInterest {
-			continue
-		}
-		bodyLen := utf8.RuneCountInString(strings.TrimSpace(m.Material.Body))
-		if !found || isBetterRepresentative(m, bodyLen, best, bestLen) {
+func pickRepresentativeMember(members []store.HeatEventMember) (store.HeatEventMember, bool) {
+	if len(members) == 0 {
+		return store.HeatEventMember{}, false
+	}
+	best := members[0]
+	for _, m := range members[1:] {
+		if isBetterRepresentative(m, best) {
 			best = m
-			bestLen = bodyLen
-			found = true
 		}
 	}
-	if !found {
-		return domain.Material{}, false
-	}
-	return best.Material, true
+	return best, true
 }
 
-func isBetterRepresentative(a store.HeatEventMember, aBodyLen int, b store.HeatEventMember, bBodyLen int) bool {
-	if a.Material.SourceTier != b.Material.SourceTier {
-		return a.Material.SourceTier < b.Material.SourceTier // Tier 1 < Tier 2 < Tier 3
+func isBetterRepresentative(a, b store.HeatEventMember) bool {
+	if a.SourceTier != b.SourceTier {
+		return a.SourceTier < b.SourceTier // Tier 1 < Tier 2 < Tier 3
 	}
-	if aBodyLen != bBodyLen {
-		return aBodyLen > bBodyLen
+	if a.BodyRuneLen != b.BodyRuneLen {
+		return a.BodyRuneLen > b.BodyRuneLen
 	}
 	if !a.OccurredAt.Equal(b.OccurredAt) {
 		return a.OccurredAt.After(b.OccurredAt)
 	}
-	return a.Material.ID < b.Material.ID
+	return a.MaterialID < b.MaterialID
 }

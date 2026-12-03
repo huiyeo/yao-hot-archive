@@ -217,14 +217,14 @@ func buildEventReviewMessages(mat domain.Material, candidates []domain.EventCand
 	}
 }
 
-// EventMemberPromptItem carries sanitized content of one event member for batch membership review.
-type EventMemberPromptItem struct {
+// EventMemberPromptEntry carries sanitized content of one event 资料 for batch membership review.
+type EventMemberPromptEntry struct {
 	MaterialID int64
 	Title      string
 	Body       string
 }
 
-func buildHeatEventMemberReviewMessages(eventTitle, eventSummary string, members []EventMemberPromptItem) []chatMessage {
+func buildHeatEventMemberReviewMessages(eventTitle, eventSummary string, members []EventMemberPromptEntry) []chatMessage {
 	systemPrompt := `你是全站共享「事件」成员复核器，负责在热度驱动事件达到独立信源下限后，复核事件内所有成员资料是否真正报道同一事件，并剔除向量相似度误合并的无关报道或多事件综合稿。
 
 规则：

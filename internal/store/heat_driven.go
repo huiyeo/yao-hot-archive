@@ -24,13 +24,18 @@ type HeatQualification struct {
 	CrossDomainCheckedAt     *time.Time
 }
 
-// HeatEventMember represents one 资料 attached to a global 事件 within the 48-hour evaluation window.
+// HeatEventMember represents a bounded projection of one 资料 attached to a global 事件
+// from a 信源 mounted to the evaluated 热度驱动 关注领域 within the 48-hour window (ADR-0003).
 type HeatEventMember struct {
-	Material   domain.Material
-	OccurredAt time.Time
-	Reviewed   bool
-	Relation   domain.EventRelation
-	InInterest bool
+	MaterialID  int64
+	SourceID    int64
+	SourceTier  domain.SourceTier
+	Title       string
+	BodyExcerpt string
+	BodyRuneLen int
+	OccurredAt  time.Time
+	Reviewed    bool
+	Relation    domain.EventRelation
 }
 
 // HeatQualificationCandidate pairs a global 事件 with a 热度驱动 关注领域 that either newly meets
@@ -39,6 +44,15 @@ type HeatQualificationCandidate struct {
 	EventID       int64
 	Interest      domain.Interest
 	Qualification *HeatQualification
+}
+
+// PendingCrossDomainSelection pairs a pending/scored cross-domain material_selections row
+// with its 代表资料, target 逐条评分 关注领域, and global 事件 ID for safe resume.
+type PendingCrossDomainSelection struct {
+	Selection domain.MaterialSelection
+	Material  domain.Material
+	Interest  domain.Interest
+	EventID   int64
 }
 
 // IsHeatDrivenOnlySource reports whether a 信源 is mounted to at least one enabled 热度驱动 关注领域
@@ -59,16 +73,33 @@ WHERE si.source_id = ?
 	return heatCount > 0 && perItemCount == 0, nil
 }
 
-// ListUngroupedHeatDrivenMaterials returns a bounded batch of 资料 (id > afterID) that do not yet
-// belong to any global 事件 and should be grouped via zero-cost vector/lexical similarity:
-// either mounted exclusively to enabled 热度驱动 关注领域, or mounted to both modes where all
-// enabled 逐条评分 关注领域 were already prescreened without producing a selection.
-func (s *Store) ListUngroupedHeatDrivenMaterials(ctx context.Context, afterID int64, limit int) ([]domain.Material, error) {
+// HasEnabledHeatDrivenInterest reports whether a 信源 is mounted to at least one enabled 热度驱动 关注领域.
+func (s *Store) HasEnabledHeatDrivenInterest(ctx context.Context, sourceID int64) (bool, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(1)
+FROM source_interests si
+JOIN interests i ON i.id = si.interest_id
+WHERE si.source_id = ?
+  AND i.enabled = 1
+  AND i.selection_mode = 'heat_driven'`, sourceID).Scan(&count)
+	if err != nil {
+		return false, fmt.Errorf("check heat_driven mount for source %d: %w", sourceID, err)
+	}
+	return count > 0, nil
+}
+
+// ListUngroupedHeatDrivenMaterials returns a bounded batch of 资料 (id > afterID) mounted to an
+// enabled 热度驱动 关注领域 that do not yet belong to any global 事件 and should be grouped via
+// zero-cost vector/lexical similarity.
+// When budgetTripped is true (预算熔断), dual-mounted sources are also included so all 热度驱动 资料
+// continue grouping without waiting for paused 逐条评分 prescreening.
+func (s *Store) ListUngroupedHeatDrivenMaterials(ctx context.Context, afterID int64, limit int, budgetTripped bool) ([]domain.Material, error) {
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := s.db.QueryContext(ctx, `
-SELECT DISTINCT `+materialSelectColumns+`
+	query := `
+SELECT DISTINCT ` + materialSelectColumns + `
 FROM materials m
 JOIN sources src ON src.id = m.source_id
 JOIN source_interests si ON si.source_id = m.source_id
@@ -78,7 +109,9 @@ WHERE m.id > ?
   AND i.selection_mode = 'heat_driven'
   AND NOT EXISTS (
     SELECT 1 FROM event_materials em WHERE em.material_id = m.id
-  )
+  )`
+	if !budgetTripped {
+		query += `
   AND NOT EXISTS (
     SELECT 1
     FROM source_interests si2
@@ -96,9 +129,13 @@ WHERE m.id > ?
           WHERE sel.material_id = m.id AND sel.interest_id = i2.id
         )
       )
-  )
+  )`
+	}
+	query += `
 ORDER BY m.id ASC
-LIMIT ?`, afterID, limit)
+LIMIT ?`
+
+	rows, err := s.db.QueryContext(ctx, query, afterID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list ungrouped heat_driven materials: %w", err)
 	}
@@ -128,7 +165,6 @@ func (s *Store) ListHeatDrivenCandidates(ctx context.Context, now time.Time) ([]
 	}
 
 	const window = time.Duration(domain.HeatWindowHours) * time.Hour
-	// Use a slight 2-hour SQL prefilter margin; exact [0, 48h) bounds are enforced with time.Time in Go.
 	sqlCutoff := now.Add(-(window + 2*time.Hour)).In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
 
 	var out []HeatQualificationCandidate
@@ -138,7 +174,6 @@ func (s *Store) ListHeatDrivenCandidates(ctx context.Context, now time.Time) ([]
 			minSources = domain.DefaultHeatMinSources
 		}
 
-		// 1. Existing qualifications that still need scoring/writing or cross-domain prescreening.
 		resumed, err := s.listPendingHeatQualificationsForInterest(ctx, it)
 		if err != nil {
 			return nil, err
@@ -149,7 +184,6 @@ func (s *Store) ListHeatDrivenCandidates(ctx context.Context, now time.Time) ([]
 			out = append(out, c)
 		}
 
-		// 2. Unqualified recent events with mounted-source reports in the 48h window.
 		rows, err := s.db.QueryContext(ctx, `
 SELECT em.event_id, m.source_id, em.occurred_at
 FROM event_materials em
@@ -237,10 +271,10 @@ ORDER BY q.event_id ASC`, it.ID)
 	var out []HeatQualificationCandidate
 	for rows.Next() {
 		var (
-			q           HeatQualification
-			qualStr     string
-			checkedInt  int
-			checkedStr  string
+			q          HeatQualification
+			qualStr    string
+			checkedInt int
+			checkedStr string
 		)
 		if err := rows.Scan(
 			&q.EventID, &q.InterestID, &q.RepresentativeMaterialID, &q.UniqueSourceCount,
@@ -300,44 +334,41 @@ func (s *Store) GetEventBasicInfo(ctx context.Context, eventID int64) (string, s
 	return title, summary, nil
 }
 
-// ListHeatEventMembers48h returns all 资料 attached to eventID within the exact [0, 48h) window
-// relative to now, marking which members belong to 信源 mounted to interestID.
+// ListHeatEventMembers48h returns a memory-bounded projection of 资料 attached to eventID
+// from 信源 mounted to interestID within the exact [0, 48h) window relative to now.
+// Scoping to interestID guarantees private-only 资料 from unrelated private 关注领域 are
+// never leaked into member review prompts and bounds body memory via SQL substr (ADR-0003).
 func (s *Store) ListHeatEventMembers48h(ctx context.Context, eventID, interestID int64, now time.Time) ([]HeatEventMember, error) {
+	const window = time.Duration(domain.HeatWindowHours) * time.Hour
+	sqlCutoff := now.Add(-(window + 2*time.Hour)).In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
+
 	rows, err := s.db.QueryContext(ctx, `
-SELECT `+materialSelectColumns+`,
-       em.occurred_at, em.reviewed, em.relation,
-       EXISTS (
-         SELECT 1 FROM source_interests si
-         WHERE si.source_id = m.source_id AND si.interest_id = ?
-       ) AS in_interest
+SELECT m.id, m.source_id, src.tier, m.title, substr(m.body, 1, 2000), length(trim(m.body)),
+       em.occurred_at, em.reviewed, em.relation
 FROM event_materials em
 JOIN materials m ON m.id = em.material_id
 JOIN sources src ON src.id = m.source_id
+JOIN source_interests si ON si.source_id = m.source_id AND si.interest_id = ?
 WHERE em.event_id = ?
-ORDER BY em.occurred_at ASC, m.id ASC`, interestID, eventID)
+  AND em.occurred_at >= ?
+ORDER BY em.occurred_at ASC, m.id ASC`, interestID, eventID, sqlCutoff)
 	if err != nil {
-		return nil, fmt.Errorf("list 48h members for event %d: %w", eventID, err)
+		return nil, fmt.Errorf("list 48h members for event %d interest %d: %w", eventID, interestID, err)
 	}
 	defer rows.Close()
 
-	const window = time.Duration(domain.HeatWindowHours) * time.Hour
 	var out []HeatEventMember
 	for rows.Next() {
 		var (
-			m            domain.Material
-			tierInt      int
-			pubStr       string
-			colStr       string
-			occStr       string
-			reviewedInt  int
-			relStr       string
-			inInterest   int
+			m           HeatEventMember
+			tierInt     int
+			occStr      string
+			reviewedInt int
+			relStr      string
 		)
 		if err := rows.Scan(
-			&m.ID, &m.SourceID, &m.SourceName, &tierInt,
-			&m.Title, &m.URL, &m.CanonicalURL, &m.ContentFingerprint, &m.Body,
-			&pubStr, &colStr,
-			&occStr, &reviewedInt, &relStr, &inInterest,
+			&m.MaterialID, &m.SourceID, &tierInt, &m.Title, &m.BodyExcerpt, &m.BodyRuneLen,
+			&occStr, &reviewedInt, &relStr,
 		); err != nil {
 			return nil, err
 		}
@@ -350,15 +381,10 @@ ORDER BY em.occurred_at ASC, m.id ASC`, interestID, eventID)
 			continue
 		}
 		m.SourceTier = domain.SourceTier(tierInt)
-		m.PublishedAt = parseTimestamp(pubStr)
-		m.CollectedAt = parseTimestamp(colStr)
-		out = append(out, HeatEventMember{
-			Material:   m,
-			OccurredAt: occ,
-			Reviewed:   reviewedInt != 0,
-			Relation:   domain.EventRelation(relStr),
-			InInterest: inInterest != 0,
-		})
+		m.OccurredAt = occ
+		m.Reviewed = reviewedInt != 0
+		m.Relation = domain.EventRelation(relStr)
+		out = append(out, m)
 	}
 	return out, rows.Err()
 }
@@ -366,12 +392,15 @@ ORDER BY em.occurred_at ASC, m.id ASC`, interestID, eventID)
 // ApplyHeatEventMemberReview transactionally applies the event_group member review verdict:
 // - Marks roundupIDs as ROUNDUP (event_id = NULL, reviewed = 1).
 // - Detaches each removeID into its own standalone global 事件 (reviewed = 1).
-// - Marks kept members reviewed = 1, updates event title/summary/centroid/timestamps, and refreshes heat.
+// - Marks kept members reviewed = 1, updates centroid/timestamps, and refreshes heat.
+// - Updates global events.title/summary only when allowTextUpdate is true (preventing private
+//   heat-driven reviews from overwriting guest-visible public event text).
 func (s *Store) ApplyHeatEventMemberReview(
 	ctx context.Context,
 	eventID int64,
 	keepIDs, removeIDs, roundupIDs []int64,
 	eventTitle, eventSummary, reason string,
+	allowTextUpdate bool,
 	now time.Time,
 ) error {
 	nowTS := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
@@ -407,7 +436,6 @@ WHERE material_id = ? AND event_id = ?`, matID, eventID); err != nil {
 		}
 	}
 
-	// Recompute seed_material_id, first_seen_at, last_activity_at, and centroid for eventID.
 	var (
 		seedID   sql.NullInt64
 		firstStr string
@@ -423,7 +451,6 @@ WHERE event_id = ?`, eventID, eventID).Scan(&seedID, &firstStr, &lastStr); err !
 		return fmt.Errorf("recompute event %d bounds: %w", eventID, err)
 	}
 
-	// Recompute centroid embedding from remaining members (preferring the most recent embedding model).
 	var (
 		embModel string
 		embBlob  []byte
@@ -482,16 +509,18 @@ FROM events WHERE id = ?`, eventID).Scan(&curTitle, &curSummary, &curSeed, &curF
 	}
 
 	nextTitle := curTitle
-	if t := strings.TrimSpace(eventTitle); t != "" {
-		nextTitle = t
-	}
 	nextSummary := curSummary
-	if s := strings.TrimSpace(eventSummary); s != "" {
-		nextSummary = s
+	if allowTextUpdate {
+		if t := strings.TrimSpace(eventTitle); t != "" {
+			nextTitle = t
+		}
+		if s := strings.TrimSpace(eventSummary); s != "" {
+			nextSummary = s
+		}
 	}
+
 	nextSeed := curSeed
 	if curSeed.Valid {
-		// Check if curSeed is still in eventID; if detached/roundup, replace with earliest kept member.
 		var stillMember int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM event_materials WHERE event_id = ? AND material_id = ?`, eventID, curSeed.Int64).Scan(&stillMember); err != nil {
 			return err
@@ -536,12 +565,12 @@ WHERE id = ?`,
 
 func detachMemberToStandaloneEventTx(ctx context.Context, tx *sql.Tx, oldEventID, matID int64, reason string, now time.Time) error {
 	var (
-		title      string
-		body       string
-		occStr     string
-		embModel   sql.NullString
-		embDims    sql.NullInt64
-		embBlob    []byte
+		title    string
+		body     string
+		occStr   string
+		embModel sql.NullString
+		embDims  sql.NullInt64
+		embBlob  []byte
 	)
 	err := tx.QueryRowContext(ctx, `
 SELECT m.title, m.body, em.occurred_at, me.model, me.dims, me.vector
@@ -666,15 +695,6 @@ INSERT OR IGNORE INTO material_selections (
 	}, nil
 }
 
-// PendingCrossDomainSelection pairs a pending/scored cross-domain material_selections row
-// with its 代表资料, target 逐条评分 关注领域, and optional global event ID for safe resume.
-type PendingCrossDomainSelection struct {
-	Selection domain.MaterialSelection
-	Material  domain.Material
-	Interest  domain.Interest
-	EventID   int64
-}
-
 // ListCrossDomainTargetInterests returns all enabled 逐条评分 关注领域 eligible for cross-domain
 // prescreening from a qualified 热度驱动 事件's 代表资料.
 // It enforces:
@@ -749,32 +769,11 @@ func (s *Store) SaveCrossDomainCheckResults(
 	}
 	defer tx.Rollback()
 
+	if err := savePrescreenRecordsTx(ctx, tx, repMaterialID, records, ts); err != nil {
+		return err
+	}
+
 	for _, rec := range records {
-		if !rec.Verdict.Valid() {
-			return fmt.Errorf("invalid prescreen verdict %q", rec.Verdict)
-		}
-		if _, err := tx.ExecContext(ctx, `
-INSERT INTO material_prescreens (material_id, interest_id, verdict, reason, created_at)
-VALUES (?, ?, ?, ?, ?)
-ON CONFLICT(material_id, interest_id) DO UPDATE SET
-	verdict = excluded.verdict,
-	reason = excluded.reason`,
-			repMaterialID, rec.InterestID, string(rec.Verdict), rec.Reason, ts,
-		); err != nil {
-			return fmt.Errorf("upsert cross-domain prescreen (%d,%d): %w", repMaterialID, rec.InterestID, err)
-		}
-
-		if rec.Verdict == domain.PrescreenPass {
-			if _, err := tx.ExecContext(ctx, `
-INSERT OR IGNORE INTO material_selections (
-	material_id, interest_id, status, created_at, updated_at
-) VALUES (?, ?, 'pending', ?, ?)`,
-				repMaterialID, rec.InterestID, ts, ts,
-			); err != nil {
-				return fmt.Errorf("init cross-domain selection (%d,%d): %w", repMaterialID, rec.InterestID, err)
-			}
-		}
-
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO event_cross_domain_checks (
 	event_id, target_interest_id, source_material_id, verdict, checked_at
@@ -820,18 +819,21 @@ WHERE event_id = ? AND interest_id = ?`,
 }
 
 // ListPendingCrossDomainSelections returns bounded batches of pending/scored 逐条评分 selections
-// created via cross-domain discovery (where the material's source is not directly mounted to that interest)
-// so interrupted scoring/writing resumes cleanly after 预算熔断 recovery or transient errors.
+// created via cross-domain discovery in a single joined SQL query (zero N+1 queries) so interrupted
+// scoring/writing resumes cleanly after 预算熔断 recovery or transient errors.
 func (s *Store) ListPendingCrossDomainSelections(ctx context.Context, afterSelID int64, limit int) ([]PendingCrossDomainSelection, error) {
 	if limit <= 0 {
 		limit = 200
 	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT `+selectionSelectColumns+`,
+       `+materialSelectColumns+`,
+       `+interestSelectColumns+`,
        COALESCE(em.event_id, 0)
 FROM material_selections sel
 JOIN interests i ON i.id = sel.interest_id
 JOIN materials m ON m.id = sel.material_id
+JOIN sources src ON src.id = m.source_id
 LEFT JOIN event_materials em ON em.material_id = sel.material_id
 WHERE sel.id > ?
   AND sel.status IN ('pending', 'scored')
@@ -848,67 +850,81 @@ LIMIT ?`, afterSelID, limit)
 	}
 	defer rows.Close()
 
-	type rawItem struct {
-		sel     domain.MaterialSelection
-		eventID int64
-	}
-	var raw []rawItem
+	out := []PendingCrossDomainSelection{}
 	for rows.Next() {
 		var (
-			rec         domain.MaterialSelection
+			sel         domain.MaterialSelection
 			score1      sql.NullInt64
 			score2      sql.NullInt64
 			selectedInt int
 			statusStr   string
-			createdStr  string
-			updatedStr  string
-			eventID     int64
+			selCreated  string
+			selUpdated  string
+
+			mat      domain.Material
+			tierInt  int
+			pubStr   string
+			colStr   string
+
+			it         domain.Interest
+			visStr     string
+			modeStr    string
+			enabledInt int
+			itCreated  string
+			itUpdated  string
+
+			eventID int64
 		)
 		if err := rows.Scan(
-			&rec.ID, &rec.MaterialID, &rec.InterestID, &rec.InterestName, &rec.InterestSlug,
-			&score1, &rec.Score1Reason, &score2, &rec.Score2Reason,
-			&rec.AverageScore, &rec.ThresholdApplied, &selectedInt,
-			&rec.ZhTitle, &rec.ZhSummary, &rec.SelectionReason, &rec.LastError, &statusStr,
-			&createdStr, &updatedStr, &eventID,
+			&sel.ID, &sel.MaterialID, &sel.InterestID, &sel.InterestName, &sel.InterestSlug,
+			&score1, &sel.Score1Reason, &score2, &sel.Score2Reason,
+			&sel.AverageScore, &sel.ThresholdApplied, &selectedInt,
+			&sel.ZhTitle, &sel.ZhSummary, &sel.SelectionReason, &sel.LastError, &statusStr,
+			&selCreated, &selUpdated,
+			&mat.ID, &mat.SourceID, &mat.SourceName, &tierInt,
+			&mat.Title, &mat.URL, &mat.CanonicalURL, &mat.ContentFingerprint, &mat.Body,
+			&pubStr, &colStr,
+			&it.ID, &it.Name, &it.Slug, &visStr, &modeStr, &it.SelectionPrompt,
+			&it.ThresholdTier1, &it.ThresholdTier2, &it.ThresholdTier3, &it.HeatMinSources,
+			&enabledInt, &itCreated, &itUpdated,
+			&eventID,
 		); err != nil {
 			return nil, err
 		}
 		if score1.Valid {
 			v := int(score1.Int64)
-			rec.Score1 = &v
+			sel.Score1 = &v
 		}
 		if score2.Valid {
 			v := int(score2.Int64)
-			rec.Score2 = &v
+			sel.Score2 = &v
 		}
-		rec.Selected = selectedInt != 0
-		rec.Status = domain.SelectionStatus(statusStr)
-		rec.CreatedAt = parseTimestamp(createdStr)
-		rec.UpdatedAt = parseTimestamp(updatedStr)
-		raw = append(raw, rawItem{sel: rec, eventID: eventID})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
+		sel.Selected = selectedInt != 0
+		sel.Status = domain.SelectionStatus(statusStr)
+		sel.CreatedAt = parseTimestamp(selCreated)
+		sel.UpdatedAt = parseTimestamp(selUpdated)
 
-	out := make([]PendingCrossDomainSelection, 0, len(raw))
-	for _, r := range raw {
-		mat, err := s.GetMaterial(ctx, r.sel.MaterialID)
-		if err != nil {
-			return nil, err
+		mat.SourceTier = domain.SourceTier(tierInt)
+		mat.PublishedAt = parseTimestamp(pubStr)
+		mat.CollectedAt = parseTimestamp(colStr)
+
+		if it.HeatMinSources <= 0 {
+			it.HeatMinSources = domain.DefaultHeatMinSources
 		}
-		it, err := s.GetInterest(ctx, r.sel.InterestID)
-		if err != nil {
-			return nil, err
-		}
+		it.Visibility = domain.Visibility(visStr)
+		it.SelectionMode = domain.SelectionMode(modeStr)
+		it.Enabled = enabledInt != 0
+		it.CreatedAt = parseTimestamp(itCreated)
+		it.UpdatedAt = parseTimestamp(itUpdated)
+
 		out = append(out, PendingCrossDomainSelection{
-			Selection: r.sel,
+			Selection: sel,
 			Material:  mat,
 			Interest:  it,
-			EventID:   r.eventID,
+			EventID:   eventID,
 		})
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (s *Store) lookupPublicHeatQualification(ctx context.Context, eventID int64) (bool, *time.Time, error) {
