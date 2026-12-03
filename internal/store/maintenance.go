@@ -20,10 +20,11 @@ const (
 
 // expiredMaterialCandidatesQuery selects 资料 that MarkExpiredMaterials may expire:
 // collected rows that are neither completed, deduped, rejected, manual-locked, nor part of
-// a qualified-hot 事件, and that either still have unfinished work (an open 预筛 for an
-// enabled 逐条评分 关注领域, or a pending/scored selection) or were never prescreened by an
-// enabled 关注领域 at all. A 资料 that was prescreened and judged BLOCK/UNKNOWN without
-// producing a selection is therefore excluded here, so it expires instead of lingering.
+// a qualified-hot 事件, and that either were never prescreened at all or still hold unfinished
+// work (an open 预筛 for an enabled 逐条评分 关注领域, or a pending/scored selection).
+//
+// 预筛过就算处理过，哪怕判的是 BLOCK/UNKNOWN，哪怕那个领域后来被停用：这类资料不会再产生工作，
+// 按 spec #11 不属于「尚未经过预筛/处理的滞留资料」，也就不会被贴上过期资料标签。
 const expiredMaterialCandidatesQuery = `
 SELECT m.id, m.collected_at
 FROM materials m
@@ -44,16 +45,9 @@ WHERE m.expired_at = ''
       )
   )
   AND (
-    -- 从未被任何 enabled 关注领域预筛过：刚采集、或逐条评分领域刚挂到这个信源上。
-    -- 只预筛过却被判 BLOCK/UNKNOWN、也没有产生选择的资料必须从这里排除，
-    -- 让它们在 72 小时后成为过期资料，而不是既不过期也不再被处理。
-    NOT EXISTS (
-      SELECT 1 FROM material_prescreens p
-      JOIN source_interests si ON si.interest_id = p.interest_id AND si.source_id = m.source_id
-      JOIN interests i ON i.id = p.interest_id
-      WHERE p.material_id = m.id AND i.enabled = 1
-    )
-    -- 或仍有未完成的预筛：PASS 等待评分，或领域换了精选标准需要重新预筛。
+    -- 从未预筛过：刚采集，或逐条评分领域刚挂到这个信源上还没轮到它。
+    NOT EXISTS (SELECT 1 FROM material_prescreens p WHERE p.material_id = m.id)
+    -- 或仍有未完成的预筛：领域换了精选标准，需要对新领域重新预筛。
     OR EXISTS (
       SELECT 1 FROM source_interests si
       JOIN interests i ON i.id = si.interest_id
@@ -65,7 +59,8 @@ WHERE m.expired_at = ''
           WHERE p.material_id = m.id AND p.interest_id = i.id
         )
     )
-    -- 或仍有未完成的评分与写作。
+    -- 或仍有未完成的评分与写作。预筛判 PASS 时会同时写一条 pending 选择，因此这一支
+    -- 覆盖了 PASS 之后的全部状态；判 BLOCK/UNKNOWN 不写选择，落到三支之外，不成为候选。
     OR EXISTS (
       SELECT 1 FROM material_selections ms
       WHERE ms.material_id = m.id
@@ -86,6 +81,8 @@ func (s *Store) expiredMaterialCandidates(ctx context.Context) (*sql.Rows, error
 // MarkExpiredMaterials marks the 资料 returned by expiredMaterialCandidatesQuery that were collected
 // more than 72 hours before now as 过期资料. The marking run is what the pipeline calls before a
 // pass; the per-call IsExpiredAt guard in the pipeline is the paid-call backstop.
+// 过期资料 retain their title and metadata for browsing on /materials, but never enter paid model
+// processing, selection, or daily digests.
 func (s *Store) MarkExpiredMaterials(ctx context.Context, now time.Time) (int, error) {
 	rows, err := s.expiredMaterialCandidates(ctx)
 	if err != nil {
