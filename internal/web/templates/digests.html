@@ -9,7 +9,7 @@
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <a class="btn btn-sm" href="/digest">返回最新日报</a>
         {{if .IsOwner}}
-          <button class="btn btn-primary btn-sm" type="button" onclick="generateTodayDigest(this, '{{.TodayDate}}')">手动生成今日日报</button>
+          <button class="btn btn-primary btn-sm" type="button" onclick="generateDigestForDate(this, '{{.TodayDate}}')">手动生成今日日报</button>
         {{end}}
       </div>
     </div>
@@ -44,30 +44,4 @@
     {{end}}
   </section>
 </div>
-
-{{if .IsOwner}}
-<script>
-async function generateTodayDigest(btn, dateStr) {
-  btn.disabled = true;
-  var prev = btn.textContent;
-  btn.textContent = '生成中…';
-  try {
-    var res = await fetch('/admin/api/digests/generate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ date: dateStr })
-    });
-    if (res.ok) {
-      window.location.href = '/digest/' + encodeURIComponent(dateStr);
-    } else {
-      var d = await res.json();
-      alert('生成日报失败：' + (d.error || res.status));
-    }
-  } finally {
-    btn.disabled = false;
-    btn.textContent = prev;
-  }
-}
-</script>
-{{end}}
 {{end}}

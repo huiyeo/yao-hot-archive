@@ -102,7 +102,7 @@ sudo systemctl reload caddy
 
 ## 4. Cloudflare R2 备份恢复演练（ADR-0006）
 
-每日凌晨 `yao-hot` 会通过 SQLite `VACUUM INTO` 生成一致性在线快照，gzip 压缩后上传至 R2（默认路径 `<prefix>/yao-hot-YYYY-MM-DD.db.gz`，保留 30 天）。
+每日凌晨 `yao-hot` 会通过 SQLite `VACUUM INTO` 生成一致性在线快照，gzip 压缩后上传至 R2（默认路径 `<prefix>/yao-hot-YYYYMMDD-HHMMSS.db.gz`，保留 30 天）。
 
 建议上线前与每季度执行一次恢复演练（可在临时目录验证，不影响线上库）：
 
@@ -114,7 +114,7 @@ mkdir -p /tmp/yao-hot-restore
 aws s3 ls "s3://${YAO_HOT_R2_BUCKET}/yao-hot/" \
   --endpoint-url "${YAO_HOT_R2_ENDPOINT}"
 
-aws s3 cp "s3://${YAO_HOT_R2_BUCKET}/yao-hot/yao-hot-2026-12-03.db.gz" \
+aws s3 cp "s3://${YAO_HOT_R2_BUCKET}/yao-hot/yao-hot-20261203-030000.db.gz" \
   /tmp/yao-hot-restore/backup.db.gz \
   --endpoint-url "${YAO_HOT_R2_ENDPOINT}"
 

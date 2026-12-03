@@ -121,30 +121,4 @@
     </section>
   {{end}}
 </div>
-
-{{if .IsOwner}}
-<script>
-async function generateDigestForDate(btn, dateStr) {
-  btn.disabled = true;
-  var prev = btn.textContent;
-  btn.textContent = '生成中…';
-  try {
-    var res = await fetch('/admin/api/digests/generate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ date: dateStr })
-    });
-    if (res.ok) {
-      window.location.href = '/digest/' + encodeURIComponent(dateStr);
-    } else {
-      var d = await res.json();
-      alert('生成日报失败：' + (d.error || res.status));
-    }
-  } finally {
-    btn.disabled = false;
-    btn.textContent = prev;
-  }
-}
-</script>
-{{end}}
 {{end}}

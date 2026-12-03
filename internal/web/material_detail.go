@@ -54,21 +54,6 @@ func (s *Server) handleMaterialDetailPage(w http.ResponseWriter, r *http.Request
 	})
 }
 
-func (s *Server) handleMaterialDetailAPI(w http.ResponseWriter, r *http.Request) {
-	id, err := parsePathID(r)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
-		return
-	}
-	isOwner := s.auth.IsOwnerRequest(r)
-	detail, err := s.store.GetMaterialDetail(r.Context(), id, isOwner)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, detail)
-}
-
 func (s *Server) handleTranslateMaterialAPI(w http.ResponseWriter, r *http.Request) {
 	id, err := parsePathID(r)
 	if err != nil {

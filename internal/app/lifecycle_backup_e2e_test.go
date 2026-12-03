@@ -410,17 +410,28 @@ func TestLifecycle_BodyCleanup30DaysPreservesSelectedAndHotEvents(t *testing.T) 
 
 	searchIDs := func(q string) []int64 {
 		t.Helper()
-		resp, body := h.DoJSON(guest, http.MethodGet, "/api/search?q="+q, nil)
+		resp, html := h.GetHTML(guest, "/search?q="+q)
 		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("search %q: %d %s", q, resp.StatusCode, string(body))
+			t.Fatalf("GET /search?q=%s: %d", q, resp.StatusCode)
 		}
-		var sr domain.SearchResponse
-		if err := json.Unmarshal(body, &sr); err != nil {
-			t.Fatalf("unmarshal search %q: %v", q, err)
-		}
-		ids := make([]int64, 0, len(sr.Items))
-		for _, it := range sr.Items {
-			ids = append(ids, it.MaterialID)
+		var ids []int64
+		seen := map[int64]bool{}
+		rest := html
+		for {
+			idx := strings.Index(rest, `href="/materials/`)
+			if idx < 0 {
+				break
+			}
+			rest = rest[idx+len(`href="/materials/`):]
+			end := strings.IndexByte(rest, '"')
+			if end <= 0 {
+				continue
+			}
+			var id int64
+			if _, err := fmt.Sscanf(rest[:end], "%d", &id); err == nil && id > 0 && !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
 		}
 		return ids
 	}
@@ -464,20 +475,19 @@ func TestLifecycle_BodyCleanup30DaysPreservesSelectedAndHotEvents(t *testing.T) 
 	if hits := searchIDs("Unselected"); len(hits) != 1 || hits[0] != unselectedID {
 		t.Fatalf("expected title still searchable in FTS5 after body cleanup, got %v", hits)
 	}
-	detResp, detBody := h.DoJSON(guest, http.MethodGet, fmt.Sprintf("/api/materials/%d", unselectedID), nil)
+	detResp, detHTML := h.GetHTML(guest, fmt.Sprintf("/materials/%d", unselectedID))
 	if detResp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/materials/%d: %d %s", unselectedID, detResp.StatusCode, string(detBody))
+		t.Fatalf("GET /materials/%d: %d", unselectedID, detResp.StatusCode)
 	}
-	var det domain.MaterialDetail
-	_ = json.Unmarshal(detBody, &det)
-	if det.Material.Body != "" {
-		t.Fatalf("expected cleaned material body to be empty, got %q", det.Material.Body)
+	if strings.Contains(detHTML, "UNSELECTED_BODY_SECRET_TOKEN") || strings.Contains(detHTML, "资料原文正文") {
+		t.Fatalf("expected cleaned material body to be empty on /materials/%d", unselectedID)
 	}
-	if det.Material.Title != "Unselected Noise Title" || det.Material.URL != "https://example.com/unselected-noise" {
-		t.Fatalf("expected title & url preserved, got %+v", det.Material)
+	if !strings.Contains(detHTML, "Unselected Noise Title") || !strings.Contains(detHTML, "https://example.com/unselected-noise") {
+		t.Fatalf("expected title & url preserved on /materials/%d", unselectedID)
 	}
-	if det.Material.BodyCleanedAt == nil {
-		t.Fatalf("expected body_cleaned_at to be set on cleaned material")
+	_, listHTML := h.GetHTML(guest, "/materials")
+	if !strings.Contains(listHTML, "正文已清理") {
+		t.Fatalf("expected 正文已清理 badge on /materials after body cleanup")
 	}
 
 	// Verify embedding vector is still intact via diagnostics API.
@@ -876,3 +886,235 @@ func TestLifecycle_AdminJobsPageRunLogsAndScheduledCadence(t *testing.T) {
 		t.Fatalf("expected scheduled success runs for %v after scheduler tick, got %v (r2Uploaded=%d)", expectedSched, schedTypes, up)
 	}
 }
+
+func TestLifecycle_PartiallyQueuedMaterialsExpireAfter72hBudgetRecovery(t *testing.T) {
+	h := testkit.NewHarness(t)
+	h.Clock.Set(time.Date(2026, 12, 27, 10, 0, 0, 0, clock.ShanghaiLocation))
+	owner := h.LoginAsOwner()
+	guest := h.NewClient()
+
+	intResp, intBody := h.DoJSON(owner, http.MethodPost, "/admin/api/interests", map[string]any{
+		"name":             "AI 深度",
+		"slug":             "ai-partial-expiry",
+		"visibility":       "public",
+		"selection_mode":   "per_item",
+		"selection_prompt": "关注核心 AI 工程进展",
+		"threshold_tier1":  60,
+		"threshold_tier2":  65,
+		"threshold_tier3":  70,
+		"enabled":          true,
+	})
+	if intResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create interest: %d %s", intResp.StatusCode, string(intBody))
+	}
+	var interest domain.Interest
+	if err := json.Unmarshal(intBody, &interest); err != nil {
+		t.Fatalf("unmarshal interest: %v", err)
+	}
+
+	var (
+		llmMu      sync.Mutex
+		seenBodies []string
+	)
+	h.HandleExternal("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodyStr := string(raw)
+		llmMu.Lock()
+		seenBodies = append(seenBodies, bodyStr)
+		llmMu.Unlock()
+
+		var req struct {
+			Model string `json:"model"`
+		}
+		_ = json.Unmarshal(raw, &req)
+
+		var content string
+		switch req.Model {
+		case "mock-prescreen":
+			content = fmt.Sprintf(`{"results":[{"interest_id":%d,"verdict":"PASS","reason":"relevant"}]}`, interest.ID)
+		case "mock-score":
+			if strings.Contains(bodyStr, "Completed Rejected Material") {
+				content = `{"score":30,"reason":"below threshold"}`
+			} else {
+				content = `{"score":88,"reason":"high impact"}`
+			}
+		case "mock-write":
+			content = `{"zh_title":"已完成精选标题","zh_summary":"已完成精选摘要。","selection_reason":"具备高价值"}`
+		default:
+			content = `{}`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		// 1000 prompt + 200 completion tokens at $10/1M = $0.012 per call.
+		_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"prompt_tokens":1000,"completion_tokens":200}}`, content)
+	})
+
+	for _, st := range []struct {
+		step  string
+		model string
+	}{
+		{"prescreen", "mock-prescreen"},
+		{"score", "mock-score"},
+		{"write", "mock-write"},
+	} {
+		resp, body := h.DoJSON(owner, http.MethodPut, "/admin/api/models/"+st.step, map[string]any{
+			"base_url":            h.ExternalMock.URL + "/v1",
+			"model":               st.model,
+			"api_key":             "sk-test",
+			"input_price_per_1m":  10.0,
+			"output_price_per_1m": 10.0,
+			"enabled":             true,
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("configure model %s: %d %s", st.step, resp.StatusCode, string(body))
+		}
+	}
+
+	srcResp, srcBody := h.DoJSON(owner, http.MethodPost, "/admin/api/sources", map[string]any{
+		"name":         "AI Partial Source",
+		"kind":         "push",
+		"tier":         1,
+		"enabled":      true,
+		"interest_ids": []int64{interest.ID},
+	})
+	if srcResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create source: %d %s", srcResp.StatusCode, string(srcBody))
+	}
+	var src domain.Source
+	_ = json.Unmarshal(srcBody, &src)
+
+	pushMat := func(title, url, body string) {
+		t.Helper()
+		reqBody, _ := json.Marshal(map[string]any{
+			"materials": []map[string]any{{
+				"title":        title,
+				"url":          url,
+				"body":         body,
+				"published_at": h.Clock.Now().Format(time.RFC3339),
+			}},
+		})
+		req, _ := http.NewRequest(http.MethodPost, h.Server.URL+"/api/push", strings.NewReader(string(reqBody)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Push-Token", src.PushToken)
+		resp, err := guest.Do(req)
+		if err != nil {
+			t.Fatalf("push %q: %v", title, err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			raw, _ := io.ReadAll(resp.Body)
+			t.Fatalf("push %q: %d %s", title, resp.StatusCode, string(raw))
+		}
+	}
+
+	// 1. First push a completed selected material and a completed rejected material with generous budget.
+	h.DoJSON(owner, http.MethodPut, "/admin/api/budget", map[string]any{"monthly_limit_usd": 1.0})
+	pushMat("Completed Selected Material", "https://example.com/completed-selected", "This material finishes selection and writing.")
+	pushMat("Completed Rejected Material", "https://example.com/completed-rejected", "This material finishes scoring as rejected.")
+	if resp, body := h.DoJSON(owner, http.MethodPost, "/admin/api/pipeline/run", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("pipeline run completed: %d %s", resp.StatusCode, string(body))
+	}
+
+	// Query current spend so we can set exact tight budgets that trip mid-pipeline.
+	getSpend := func() float64 {
+		_, b := h.DoJSON(owner, http.MethodGet, "/admin/api/budget", nil)
+		var bs domain.BudgetStatus
+		_ = json.Unmarshal(b, &bs)
+		return bs.SpentUSD
+	}
+
+	// 2. Push Partial Scored Material with budget for exactly 3 calls (1 prescreen + 2 blind scores = $0.036),
+	//    so it reaches status='scored' and trips the monthly budget right before writing.
+	spendBeforeScored := getSpend()
+	h.DoJSON(owner, http.MethodPut, "/admin/api/budget", map[string]any{"monthly_limit_usd": spendBeforeScored + 0.036})
+	pushMat("Partial Scored Material", "https://example.com/partial-scored", "Scored twice then budget tripped before write.")
+	if resp, body := h.DoJSON(owner, http.MethodPost, "/admin/api/pipeline/run", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("pipeline run scored: %d %s", resp.StatusCode, string(body))
+	}
+	var bs domain.BudgetStatus
+	_, bsBody := h.DoJSON(owner, http.MethodGet, "/admin/api/budget", nil)
+	_ = json.Unmarshal(bsBody, &bs)
+	if !bs.Tripped {
+		t.Fatalf("expected budget tripped after scoring Partial Scored Material, got %+v", bs)
+	}
+
+	// 3. Advance clock >72h into next Asia/Shanghai month (budget resets) and run pipeline.
+	h.Clock.Set(time.Date(2027, 1, 1, 9, 0, 0, 0, clock.ShanghaiLocation))
+	owner = h.LoginAsOwner()
+	h.DoJSON(owner, http.MethodPut, "/admin/api/budget", map[string]any{"monthly_limit_usd": 10.0})
+
+	llmMu.Lock()
+	seenBodies = nil
+	llmMu.Unlock()
+
+	if resp, body := h.DoJSON(owner, http.MethodPost, "/admin/api/pipeline/run", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("pipeline run after Jan recovery: %d %s", resp.StatusCode, string(body))
+	}
+	llmMu.Lock()
+	captured := append([]string(nil), seenBodies...)
+	llmMu.Unlock()
+	if len(captured) != 0 {
+		t.Fatalf("expected 0 paid LLM calls on >72h scored material after monthly recovery, got %d: %v", len(captured), captured)
+	}
+
+	// 4. Push Partial Pending Material with budget for exactly 1 call (1 prescreen = $0.012),
+	//    so it passes prescreen (status='pending') and trips the monthly budget before scoring.
+	spendBeforePending := getSpend()
+	h.DoJSON(owner, http.MethodPut, "/admin/api/budget", map[string]any{"monthly_limit_usd": spendBeforePending + 0.012})
+	pushMat("Partial Pending Material", "https://example.com/partial-pending", "Prescreened PASS then budget tripped before score.")
+	if resp, body := h.DoJSON(owner, http.MethodPost, "/admin/api/pipeline/run", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("pipeline run pending: %d %s", resp.StatusCode, string(body))
+	}
+	_, bsBody = h.DoJSON(owner, http.MethodGet, "/admin/api/budget", nil)
+	_ = json.Unmarshal(bsBody, &bs)
+	if !bs.Tripped {
+		t.Fatalf("expected budget tripped after prescreening Partial Pending Material, got %+v", bs)
+	}
+
+	// 5. Advance clock >72h into next Asia/Shanghai month (Feb 2027) and run pipeline.
+	h.Clock.Set(time.Date(2027, 2, 1, 9, 0, 0, 0, clock.ShanghaiLocation))
+	owner = h.LoginAsOwner()
+	h.DoJSON(owner, http.MethodPut, "/admin/api/budget", map[string]any{"monthly_limit_usd": 10.0})
+
+	llmMu.Lock()
+	seenBodies = nil
+	llmMu.Unlock()
+
+	if resp, body := h.DoJSON(owner, http.MethodPost, "/admin/api/pipeline/run", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("pipeline run after Feb recovery: %d %s", resp.StatusCode, string(body))
+	}
+	llmMu.Lock()
+	captured = append([]string(nil), seenBodies...)
+	llmMu.Unlock()
+	if len(captured) != 0 {
+		t.Fatalf("expected 0 paid LLM calls on >72h pending material after monthly recovery, got %d: %v", len(captured), captured)
+	}
+
+	// Assert: Both partially-queued materials are marked expired on /materials, while completed selected/rejected are NOT expired.
+	matResp, matHTML := h.GetHTML(guest, "/materials")
+	if matResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /materials: %d", matResp.StatusCode)
+	}
+	cards := strings.Split(matHTML, `<article class="card"`)
+	findCard := func(title string) string {
+		for _, c := range cards[1:] {
+			if strings.Contains(c, title) {
+				return c
+			}
+		}
+		t.Fatalf("expected material %q on /materials", title)
+		return ""
+	}
+	if strings.Contains(findCard("Completed Selected Material"), "过期资料") {
+		t.Fatalf("already selected material must never be marked expired")
+	}
+	if strings.Contains(findCard("Completed Rejected Material"), "过期资料") {
+		t.Fatalf("already rejected material must never be marked expired")
+	}
+	if !strings.Contains(findCard("Partial Scored Material"), "过期资料") {
+		t.Fatalf("expected >72h scored (unwritten) material to be marked expired on /materials")
+	}
+	if !strings.Contains(findCard("Partial Pending Material"), "过期资料") {
+		t.Fatalf("expected >72h pending (prescreened-only) material to be marked expired on /materials")
+	}
+}
+

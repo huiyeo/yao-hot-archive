@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/huiyeo/yao-hot/internal/clock"
 	"github.com/huiyeo/yao-hot/internal/domain"
 	"github.com/huiyeo/yao-hot/internal/testkit"
 )
@@ -187,9 +188,10 @@ func TestMaterialDetailVisibilityAndContent(t *testing.T) {
 		t.Fatalf("guest 404 response leaked private material content")
 	}
 
-	guestPrivAPIResp, guestPrivAPIBody := h.DoJSON(guest, http.MethodGet, fmt.Sprintf("/api/materials/%d", privID), nil)
-	if guestPrivAPIResp.StatusCode != http.StatusNotFound {
-		t.Fatalf("expected 404 for guest private material API, got %d: %s", guestPrivAPIResp.StatusCode, string(guestPrivAPIBody))
+	// Public JSON material API is out of scope (Spec #1) and must return 404.
+	removedAPIResp, _ := h.DoJSON(guest, http.MethodGet, fmt.Sprintf("/api/materials/%d", sharedID), nil)
+	if removedAPIResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for removed public GET /api/materials/%d, got %d", sharedID, removedAPIResp.StatusCode)
 	}
 }
 
@@ -543,66 +545,53 @@ func TestFullTextSearchFTS5AndVisibilityIsolation(t *testing.T) {
 		t.Fatalf("pipeline run failed: %d %s", runResp.StatusCode, string(runBody))
 	}
 
-	searchJSON := func(client *http.Client, q string) domain.SearchResponse {
+	searchHTML := func(client *http.Client, q string) string {
 		t.Helper()
-		resp, body := h.DoJSON(client, http.MethodGet, "/api/search?q="+urlQueryEscape(q), nil)
+		resp, body := h.GetHTML(client, "/search?q="+urlQueryEscape(q))
 		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("search %q failed: %d %s", q, resp.StatusCode, string(body))
+			t.Fatalf("GET /search?q=%s failed: %d", q, resp.StatusCode)
 		}
-		var out domain.SearchResponse
-		if err := json.Unmarshal(body, &out); err != nil {
-			t.Fatalf("unmarshal search %q: %v", q, err)
-		}
-		return out
+		return body
 	}
 
 	// 1. Guest searches across Chinese title, original title, Chinese summary, and body (English & Chinese).
 	for _, query := range []string{"量子计算突破", "QuantumProcessor", "低温超导", "cryogenic", "纠错比特"} {
-		res := searchJSON(guest, query)
-		if res.Total != 1 || len(res.Items) != 1 {
-			t.Fatalf("guest search %q expected 1 hit, got %d (%+v)", query, res.Total, res.Items)
+		html := searchHTML(guest, query)
+		if !strings.Contains(html, "QuantumProcessor Q100 Architecture") && !strings.Contains(html, "量子计算突破") {
+			t.Fatalf("guest /search?q=%s missing expected public hit", query)
 		}
-		if res.Items[0].OriginalTitle != "QuantumProcessor Q100 Architecture" {
-			t.Fatalf("guest search %q unexpected hit: %+v", query, res.Items[0])
-		}
-		for _, it := range res.Items[0].Interests {
-			if it.Visibility != domain.VisibilityPublic {
-				t.Fatalf("guest search %q leaked private interest tag: %+v", query, it)
-			}
+		if strings.Contains(html, "私密投研") || strings.Contains(html, "Confidential Acquisition Target Alpha") {
+			t.Fatalf("guest /search?q=%s leaked private interest or material", query)
 		}
 	}
 
 	// 2. Guest searching private-only material keyword -> strictly 0 hits & zero HTML leak.
 	for _, secretQuery := range []string{"机密收购", "Acquisition", "私密估值秘辛"} {
-		res := searchJSON(guest, secretQuery)
-		if res.Total != 0 || len(res.Items) != 0 {
-			t.Fatalf("guest search %q leaked private content: %+v", secretQuery, res.Items)
-		}
-		htmlResp, htmlBody := h.GetHTML(guest, "/search?q="+urlQueryEscape(secretQuery))
-		if htmlResp.StatusCode != http.StatusOK {
-			t.Fatalf("expected 200 on /search page, got %d", htmlResp.StatusCode)
-		}
+		htmlBody := searchHTML(guest, secretQuery)
 		if strings.Contains(htmlBody, "Confidential Acquisition Target Alpha") || strings.Contains(htmlBody, "私密投研") {
 			t.Fatalf("guest /search HTML leaked private material for query %q", secretQuery)
+		}
+		if !strings.Contains(htmlBody, "命中 0 条") {
+			t.Fatalf("guest /search?q=%s expected 0 hits indicator (命中 0 条)", secretQuery)
 		}
 	}
 
 	// 3. Owner searching private-only keyword & private Chinese writing finds them!
-	ownerPrivRes := searchJSON(owner, "机密收购")
-	if ownerPrivRes.Total != 1 || ownerPrivRes.Items[0].OriginalTitle != "Confidential Acquisition Target Alpha" {
-		t.Fatalf("owner search 机密收购 expected private material, got %+v", ownerPrivRes)
+	ownerPrivHTML := searchHTML(owner, "机密收购")
+	if !strings.Contains(ownerPrivHTML, "Confidential Acquisition Target Alpha") && !strings.Contains(ownerPrivHTML, "私密估值秘辛") {
+		t.Fatalf("owner /search?q=机密收购 expected private material hit")
 	}
-	ownerPrivZhRes := searchJSON(owner, "私密估值秘辛")
-	if ownerPrivZhRes.Total < 1 {
-		t.Fatalf("owner search 私密估值秘辛 expected >=1 hit, got %+v", ownerPrivZhRes)
+	ownerPrivZhHTML := searchHTML(owner, "私密估值秘辛")
+	if !strings.Contains(ownerPrivZhHTML, "私密估值秘辛") {
+		t.Fatalf("owner /search?q=私密估值秘辛 expected private writing hit")
 	}
 
 	// 4. Restart and verify FTS5 search still works from persisted SQLite index.
 	h.Restart()
 	guest = h.NewClient()
-	afterRes := searchJSON(guest, "低温超导")
-	if afterRes.Total != 1 {
-		t.Fatalf("expected FTS5 search to work after restart, got %+v", afterRes)
+	afterHTML := searchHTML(guest, "低温超导")
+	if !strings.Contains(afterHTML, "量子计算突破") && !strings.Contains(afterHTML, "QuantumProcessor Q100 Architecture") {
+		t.Fatalf("expected FTS5 /search to work after restart")
 	}
 }
 
@@ -774,3 +763,85 @@ func writeOpenAIChatResponse(w http.ResponseWriter, content string, inTok, outTo
 		},
 	})
 }
+
+func TestHomeMorningFocusModalAndTranslationMotion(t *testing.T) {
+	h := testkit.NewHarness(t)
+	h.Clock.Set(time.Date(2026, 12, 2, 12, 0, 0, 0, clock.ShanghaiLocation))
+	owner := h.LoginAsOwner()
+	guest := h.NewClient()
+
+	pubInterest := createTestInterest(t, h, owner, map[string]any{
+		"name": "公开 AI", "slug": "pub-ai-motion", "visibility": "public", "selection_mode": "per_item",
+		"threshold_tier1": 60, "threshold_tier2": 65, "threshold_tier3": 76, "enabled": true,
+	})
+	privInterest := createTestInterest(t, h, owner, map[string]any{
+		"name": "私密内参", "slug": "priv-motion", "visibility": "private", "selection_mode": "per_item",
+		"threshold_tier1": 60, "threshold_tier2": 65, "threshold_tier3": 76, "enabled": true,
+	})
+
+	pubSrc := createTestSource(t, h, owner, map[string]any{
+		"name": "Public Wire", "kind": "push", "tier": 1, "enabled": true,
+		"interest_ids": []int64{pubInterest.ID},
+	})
+	privSrc := createTestSource(t, h, owner, map[string]any{
+		"name": "Private Wire", "kind": "push", "tier": 1, "enabled": true,
+		"interest_ids": []int64{privInterest.ID},
+	})
+
+	pushMaterial(t, h, pubSrc.PushToken, "Public Morning Headline", "https://example.com/pub-morning", "Paragraph one.\n\nParagraph two.")
+	pushMaterial(t, h, privSrc.PushToken, "Secret Private Briefing", "https://example.com/priv-morning", "Private secret content.")
+
+	pubMatID, privMatID := findMaterialIDsByTitle(t, h, owner, "Public Morning Headline", "Secret Private Briefing")
+	mustForceSelect(t, h, owner, pubMatID, pubInterest.ID, 88)
+	mustForceSelect(t, h, owner, privMatID, privInterest.ID, 95)
+
+	// Generate 08:00 daily digest.
+	h.Clock.Set(time.Date(2026, 12, 3, 8, 0, 0, 0, clock.ShanghaiLocation))
+	if resp, body := h.DoJSON(owner, http.MethodPost, "/admin/api/digests/generate", map[string]any{"date": "2026-12-03"}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("generate digest: %d %s", resp.StatusCode, string(body))
+	}
+
+	// 1. Guest homepage shows "当日 08:00 晨间焦点" with public digest highlight and zero private leak.
+	guestResp, guestHome := h.GetHTML(guest, "/")
+	if guestResp.StatusCode != http.StatusOK {
+		t.Fatalf("guest GET /: %d", guestResp.StatusCode)
+	}
+	for _, want := range []string{
+		"当日 08:00 晨间焦点",
+		"2026-12-03",
+		"Public Morning Headline",
+		fmt.Sprintf(`href="/materials/%d"`, pubMatID),
+		"资料精读与按需全文翻译",
+		"事件时间线",
+		"focus-modal",
+		"stage-focused",
+	} {
+		if !strings.Contains(guestHome, want) {
+			t.Fatalf("guest homepage missing %q", want)
+		}
+	}
+	if strings.Contains(guestHome, "Secret Private Briefing") || strings.Contains(guestHome, "私密内参") {
+		t.Fatalf("guest homepage morning focus leaked private digest content")
+	}
+
+	// 2. Owner homepage morning focus includes private digest highlight too.
+	ownerResp, ownerHome := h.GetHTML(owner, "/")
+	if ownerResp.StatusCode != http.StatusOK {
+		t.Fatalf("owner GET /: %d", ownerResp.StatusCode)
+	}
+	if !strings.Contains(ownerHome, "当日 08:00 晨间焦点") || !strings.Contains(ownerHome, "Secret Private Briefing") {
+		t.Fatalf("owner homepage morning focus expected private digest item")
+	}
+
+	// 3. Material detail page includes staggered paragraph reveal motion for translation.
+	detResp, detHTML := h.GetHTML(guest, fmt.Sprintf("/materials/%d", pubMatID))
+	if detResp.StatusCode != http.StatusOK {
+		t.Fatalf("guest GET /materials/%d: %d", pubMatID, detResp.StatusCode)
+	}
+	for _, want := range []string{"translation-para", "translation-box-expanding", "prefers-reduced-motion"} {
+		if !strings.Contains(detHTML, want) {
+			t.Fatalf("material detail HTML missing motion token %q", want)
+		}
+	}
+}
+

@@ -73,23 +73,31 @@ func TestDailyDigestScheduledAt0800ShanghaiZeroLLMCalls(t *testing.T) {
 
 	// Wait a couple ticks and verify 2026-12-03 digest is NOT generated before 08:00.
 	time.Sleep(60 * time.Millisecond)
-	preResp, _ := h.DoJSON(guest, http.MethodGet, "/api/digests/2026-12-03", nil)
+	preResp, _ := h.GetHTML(guest, "/digest/2026-12-03")
 	if preResp.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected 404 before 08:00 Asia/Shanghai, got %d", preResp.StatusCode)
 	}
 
+	// Verify removed public JSON digest APIs are not exposed (Spec #1 out of scope).
+	for _, removedPath := range []string{"/api/digests", "/api/digests/latest", "/api/digests/2026-12-03"} {
+		r, _ := h.DoJSON(guest, http.MethodGet, removedPath, nil)
+		if r.StatusCode != http.StatusNotFound {
+			t.Fatalf("expected 404 for removed public JSON API %s, got %d", removedPath, r.StatusCode)
+		}
+	}
+
 	// Advance clock to exactly 08:00 Asia/Shanghai and wait for auto-generation.
 	h.Clock.Set(time.Date(2026, 12, 3, 8, 0, 0, 0, clock.ShanghaiLocation))
-	digest := waitForDigestDate(t, h, guest, "2026-12-03", 2*time.Second)
+	digestHTML := waitForDigestDateHTML(t, h, guest, "2026-12-03", 2*time.Second)
 
-	if digest.DigestDate != "2026-12-03" {
-		t.Fatalf("expected digest_date=2026-12-03, got %q", digest.DigestDate)
+	if !strings.Contains(digestHTML, "2026-12-03") {
+		t.Fatalf("expected digest date 2026-12-03 in HTML")
 	}
-	if digest.TriggerMode != domain.DigestTriggerScheduled {
-		t.Fatalf("expected trigger_mode=scheduled, got %q", digest.TriggerMode)
+	if !strings.Contains(digestHTML, "定时出刊") {
+		t.Fatalf("expected scheduled trigger badge 定时出刊 in HTML")
 	}
-	if digest.TotalItems != 1 || len(digest.Columns) != 1 || digest.Columns[0].InterestSlug != "ai" {
-		t.Fatalf("expected 1 AI item in scheduled digest, got total=%d cols=%+v", digest.TotalItems, digest.Columns)
+	if !strings.Contains(digestHTML, `/interests/ai`) || !strings.Contains(digestHTML, "Open-Source Reasoning Engine Cuts Latency 5x") {
+		t.Fatalf("expected AI column and item in scheduled digest HTML")
 	}
 
 	// Verify ZERO LLM / external requests were made during digest generation.
@@ -154,22 +162,37 @@ func mustFindMaterialIDByTitle(t *testing.T, h *testkit.Harness, owner *http.Cli
 	return 0
 }
 
-func waitForDigestDate(t *testing.T, h *testkit.Harness, client *http.Client, date string, timeout time.Duration) domain.DailyDigest {
+func waitForDigestDateHTML(t *testing.T, h *testkit.Harness, client *http.Client, date string, timeout time.Duration) string {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		resp, raw := h.DoJSON(client, http.MethodGet, "/api/digests/"+date, nil)
+		resp, html := h.GetHTML(client, "/digest/"+date)
 		if resp.StatusCode == http.StatusOK {
-			var d domain.DailyDigest
-			if err := json.Unmarshal(raw, &d); err != nil {
-				t.Fatalf("unmarshal digest %s: %v", date, err)
-			}
-			return d
+			return html
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for daily digest %s", date)
-	return domain.DailyDigest{}
+	return ""
+}
+
+// extractDigestColumnSections maps interest slug -> HTML chunk of that column on /digest/{date}.
+func extractDigestColumnSections(html string) map[string]string {
+	out := make(map[string]string)
+	parts := strings.Split(html, `<div class="card bento-column">`)
+	for _, part := range parts[1:] {
+		idx := strings.Index(part, `href="/interests/`)
+		if idx < 0 {
+			continue
+		}
+		rest := part[idx+len(`href="/interests/`):]
+		end := strings.IndexByte(rest, '"')
+		if end <= 0 {
+			continue
+		}
+		out[rest[:end]] = part
+	}
+	return out
 }
 
 func mustSplitToNewEvent(t *testing.T, h *testkit.Harness, owner *http.Client, materialID int64, title string) int64 {
@@ -299,14 +322,10 @@ func TestDailyDigestCrossDomainDedupAndOwnerGuestVisibilityIsolation(t *testing.
 		t.Fatalf("generate digest failed: %d %s", genResp.StatusCode, string(genBody))
 	}
 
-	// 1. Verify Owner edition via JSON API.
-	ownerResp, ownerRaw := h.DoJSON(owner, http.MethodGet, "/api/digests/2026-12-03", nil)
-	if ownerResp.StatusCode != http.StatusOK {
-		t.Fatalf("owner GET /api/digests/2026-12-03 failed: %d", ownerResp.StatusCode)
-	}
+	// 1. Verify Owner edition via POST /admin/api/digests/generate response AND /digest/2026-12-03 HTML.
 	var ownerDigest domain.DailyDigest
-	if err := json.Unmarshal(ownerRaw, &ownerDigest); err != nil {
-		t.Fatalf("unmarshal owner digest: %v", err)
+	if err := json.Unmarshal(genBody, &ownerDigest); err != nil {
+		t.Fatalf("unmarshal generated owner digest: %v", err)
 	}
 	if ownerDigest.Scope != domain.DigestScopeOwner || ownerDigest.TotalItems != 3 {
 		t.Fatalf("owner digest expected scope=owner total=3, got scope=%s total=%d", ownerDigest.Scope, ownerDigest.TotalItems)
@@ -330,47 +349,26 @@ func TestDailyDigestCrossDomainDedupAndOwnerGuestVisibilityIsolation(t *testing.
 		t.Fatalf("owner digest expected E3 in secret-brief, got %q", ownerEventCol[e3])
 	}
 
-	// 2. Verify Guest edition via JSON API.
-	guestResp, guestRaw := h.DoJSON(guest, http.MethodGet, "/api/digests/2026-12-03", nil)
-	if guestResp.StatusCode != http.StatusOK {
-		t.Fatalf("guest GET /api/digests/2026-12-03 failed: %d", guestResp.StatusCode)
-	}
-	if strings.Contains(string(guestRaw), "绝密内参") || strings.Contains(string(guestRaw), "secret-brief") || strings.Contains(string(guestRaw), "Confidential Internal Portfolio Memo") {
-		t.Fatalf("guest digest JSON leaked private interest or content: %s", string(guestRaw))
-	}
-	var guestDigest domain.DailyDigest
-	if err := json.Unmarshal(guestRaw, &guestDigest); err != nil {
-		t.Fatalf("unmarshal guest digest: %v", err)
-	}
-	if guestDigest.Scope != domain.DigestScopePublic || guestDigest.TotalItems != 2 {
-		t.Fatalf("guest digest expected scope=public total=2, got scope=%s total=%d", guestDigest.Scope, guestDigest.TotalItems)
-	}
-	guestEventCol := make(map[int64]string)
-	for _, col := range guestDigest.Columns {
-		for _, item := range col.Items {
-			guestEventCol[item.EventID] = col.InterestSlug
-		}
-	}
-	if guestEventCol[e1] != "finance" {
-		t.Fatalf("guest digest expected E1 in finance, got %q", guestEventCol[e1])
-	}
-	if guestEventCol[e2] != "ai" {
-		t.Fatalf("guest digest expected E2 in ai (public fallback when private scored higher), got %q", guestEventCol[e2])
-	}
-	if _, leaked := guestEventCol[e3]; leaked {
-		t.Fatalf("guest digest must not contain private-only E3")
-	}
-
-	// 3. Verify Guest HTML page renders E2 under AI and contains zero private info.
+	// 2. Verify Guest edition via /digest/2026-12-03 HTML (column placement + zero private leakage).
 	htmlResp, guestHTML := h.GetHTML(guest, "/digest/2026-12-03")
 	if htmlResp.StatusCode != http.StatusOK {
 		t.Fatalf("guest GET /digest/2026-12-03 expected 200, got %d", htmlResp.StatusCode)
 	}
-	if !strings.Contains(guestHTML, "Semiconductor Export Controls Reshuffle Cloud Supply") {
-		t.Fatalf("guest HTML missing E2 public item")
-	}
-	if strings.Contains(guestHTML, "绝密内参") || strings.Contains(guestHTML, "Confidential Internal Portfolio Memo") {
+	if strings.Contains(guestHTML, "绝密内参") || strings.Contains(guestHTML, "secret-brief") || strings.Contains(guestHTML, "Confidential Internal Portfolio Memo") {
 		t.Fatalf("guest HTML leaked private interest or content")
+	}
+	guestCols := extractDigestColumnSections(guestHTML)
+	if len(guestCols) != 2 {
+		t.Fatalf("guest digest expected 2 public columns (ai + finance), got %d", len(guestCols))
+	}
+	if !strings.Contains(guestCols["finance"], fmt.Sprintf("/events/%d", e1)) || strings.Contains(guestCols["ai"], fmt.Sprintf("/events/%d", e1)) {
+		t.Fatalf("guest digest expected E1 only in finance column")
+	}
+	if !strings.Contains(guestCols["ai"], fmt.Sprintf("/events/%d", e2)) || !strings.Contains(guestCols["ai"], "Semiconductor Export Controls Reshuffle Cloud Supply") {
+		t.Fatalf("guest digest expected E2 in ai column (public fallback when private scored higher)")
+	}
+	if strings.Contains(guestHTML, fmt.Sprintf("/events/%d", e3)) {
+		t.Fatalf("guest digest must not contain private-only E3")
 	}
 }
 
@@ -414,9 +412,9 @@ func TestDailyDigestNoRepeatWithoutProgressAndSameStoryReInclusion(t *testing.T)
 	if r, b := h.DoJSON(owner, http.MethodPost, "/admin/api/digests/generate", map[string]any{"date": "2026-12-03"}); r.StatusCode != http.StatusOK {
 		t.Fatalf("generate 2026-12-03 failed: %d %s", r.StatusCode, string(b))
 	}
-	d1 := waitForDigestDate(t, h, guest, "2026-12-03", time.Second)
-	if d1.TotalItems != 1 || d1.Columns[0].Items[0].EventID != ev1 || d1.Columns[0].Items[0].IsFollowUp {
-		t.Fatalf("day1 digest expected 1 non-follow-up item for ev1, got %+v", d1)
+	d1HTML := waitForDigestDateHTML(t, h, guest, "2026-12-03", time.Second)
+	if !strings.Contains(d1HTML, fmt.Sprintf("/events/%d", ev1)) || strings.Contains(d1HTML, "新进展跟进") {
+		t.Fatalf("day1 digest expected 1 non-follow-up item for ev1")
 	}
 
 	// Day 2 (2026-12-03 14:00): Same-occurrence echo M2 (NOT SAME_STORY) arrives and is selected in Finance.
@@ -445,9 +443,9 @@ func TestDailyDigestNoRepeatWithoutProgressAndSameStoryReInclusion(t *testing.T)
 	if r, b := h.DoJSON(owner, http.MethodPost, "/admin/api/digests/generate", map[string]any{"date": "2026-12-04"}); r.StatusCode != http.StatusOK {
 		t.Fatalf("generate 2026-12-04 failed: %d %s", r.StatusCode, string(b))
 	}
-	d2 := waitForDigestDate(t, h, owner, "2026-12-04", time.Second)
-	if d2.TotalItems != 0 {
-		t.Fatalf("day2 digest must NOT repeat previously reported event without SAME_STORY, got %d items: %+v", d2.TotalItems, d2.Columns)
+	d2HTML := waitForDigestDateHTML(t, h, owner, "2026-12-04", time.Second)
+	if !strings.Contains(d2HTML, "本期日报暂无新入选要闻") || strings.Contains(d2HTML, fmt.Sprintf("/events/%d", ev1)) {
+		t.Fatalf("day2 digest must NOT repeat previously reported event without SAME_STORY")
 	}
 
 	// Day 3 (2026-12-04 15:00): Genuine SAME_STORY follow-up M3 arrives for ev1.
@@ -476,31 +474,21 @@ func TestDailyDigestNoRepeatWithoutProgressAndSameStoryReInclusion(t *testing.T)
 	if r, b := h.DoJSON(owner, http.MethodPost, "/admin/api/digests/generate", map[string]any{"date": "2026-12-05"}); r.StatusCode != http.StatusOK {
 		t.Fatalf("generate 2026-12-05 failed: %d %s", r.StatusCode, string(b))
 	}
-	d3 := waitForDigestDate(t, h, guest, "2026-12-05", time.Second)
-	if d3.TotalItems != 1 || d3.Columns[0].Items[0].EventID != ev1 {
-		t.Fatalf("day3 digest expected follow-up for ev1, got %+v", d3)
-	}
-	fuItem := d3.Columns[0].Items[0]
-	if !fuItem.IsFollowUp || fuItem.FollowUpMaterialID != m3 {
-		t.Fatalf("expected is_follow_up=true and follow_up_material_id=%d, got %+v", m3, fuItem)
+	d3HTML := waitForDigestDateHTML(t, h, guest, "2026-12-05", time.Second)
+	if !strings.Contains(d3HTML, fmt.Sprintf("/events/%d", ev1)) || !strings.Contains(d3HTML, "新进展跟进") || !strings.Contains(d3HTML, "Nova Lab Releases Full Training Data") {
+		t.Fatalf("expected follow-up badge, ev1 link, and title in /digest/2026-12-05 HTML")
 	}
 
-	rHTML, d3HTML := h.GetHTML(guest, "/digest/2026-12-05")
-	if rHTML.StatusCode != http.StatusOK || !strings.Contains(d3HTML, "新进展跟进") || !strings.Contains(d3HTML, "Nova Lab Releases Full Training Data") {
-		t.Fatalf("expected follow-up badge and title in /digest/2026-12-05 HTML, status=%d", rHTML.StatusCode)
-	}
-
-	// Verify archive API lists all 3 dates in descending order.
-	archResp, archRaw := h.DoJSON(guest, http.MethodGet, "/api/digests", nil)
+	// Verify /digests archive page lists all 3 dates in descending order.
+	archResp, archHTML := h.GetHTML(guest, "/digests")
 	if archResp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/digests failed: %d", archResp.StatusCode)
+		t.Fatalf("GET /digests failed: %d", archResp.StatusCode)
 	}
-	var archives []domain.DailyDigestSummary
-	if err := json.Unmarshal(archRaw, &archives); err != nil {
-		t.Fatalf("unmarshal archives: %v", err)
-	}
-	if len(archives) != 3 || archives[0].DigestDate != "2026-12-05" || archives[1].DigestDate != "2026-12-04" || archives[2].DigestDate != "2026-12-03" {
-		t.Fatalf("expected 3 archive dates desc, got %+v", archives)
+	idx5 := strings.Index(archHTML, "2026-12-05 日报")
+	idx4 := strings.Index(archHTML, "2026-12-04 日报")
+	idx3 := strings.Index(archHTML, "2026-12-03 日报")
+	if idx5 < 0 || idx4 < 0 || idx3 < 0 || !(idx5 < idx4 && idx4 < idx3) {
+		t.Fatalf("expected 3 archive dates desc (2026-12-05 > 2026-12-04 > 2026-12-03), got indices %d, %d, %d", idx5, idx4, idx3)
 	}
 }
 
@@ -558,16 +546,12 @@ func TestDailyDigestEmptyPublicNoticeArchiveAndManualRegenerate(t *testing.T) {
 	}
 
 	// Owner sees 1 private item.
-	ownerDigest := waitForDigestDate(t, h, owner, "2026-12-03", time.Second)
-	if ownerDigest.TotalItems != 1 {
-		t.Fatalf("owner expected 1 private item, got %d", ownerDigest.TotalItems)
+	ownerHTML := waitForDigestDateHTML(t, h, owner, "2026-12-03", time.Second)
+	if !strings.Contains(ownerHTML, "Private Only Quant Signal Note") || !strings.Contains(ownerHTML, "私密研究") {
+		t.Fatalf("owner expected 1 private item in /digest/2026-12-03")
 	}
 
 	// Guest sees 0 public items, 200 OK empty-issue notice, and ZERO private leakage.
-	guestDigest := waitForDigestDate(t, h, guest, "2026-12-03", time.Second)
-	if guestDigest.TotalItems != 0 || len(guestDigest.Columns) != 0 {
-		t.Fatalf("guest expected empty public digest, got %+v", guestDigest)
-	}
 	for _, path := range []string{"/digest", "/digest/2026-12-03"} {
 		resp, html := h.GetHTML(guest, path)
 		if resp.StatusCode != http.StatusOK {
@@ -582,13 +566,9 @@ func TestDailyDigestEmptyPublicNoticeArchiveAndManualRegenerate(t *testing.T) {
 	}
 
 	// Guest archive summary must also report 0 items (never leaking owner count 1).
-	_, archRaw := h.DoJSON(guest, http.MethodGet, "/api/digests", nil)
-	var guestArchives []domain.DailyDigestSummary
-	if err := json.Unmarshal(archRaw, &guestArchives); err != nil {
-		t.Fatalf("unmarshal guest archives: %v", err)
-	}
-	if len(guestArchives) != 1 || guestArchives[0].TotalItems != 0 {
-		t.Fatalf("guest archive expected 1 date with 0 public items, got %+v", guestArchives)
+	archResp, archHTML := h.GetHTML(guest, "/digests")
+	if archResp.StatusCode != http.StatusOK || !strings.Contains(archHTML, "空期（0 条）") {
+		t.Fatalf("guest /digests expected 1 date with 0 public items, status=%d", archResp.StatusCode)
 	}
 
 	// Now owner selects the public item and manually regenerates 2026-12-03 digest.
@@ -598,12 +578,132 @@ func TestDailyDigestEmptyPublicNoticeArchiveAndManualRegenerate(t *testing.T) {
 		t.Fatalf("regenerate 2026-12-03 failed: %d %s", regenResp.StatusCode, string(regenRaw))
 	}
 
-	ownerAfter := waitForDigestDate(t, h, owner, "2026-12-03", time.Second)
+	var ownerAfter domain.DailyDigest
+	if err := json.Unmarshal(regenRaw, &ownerAfter); err != nil {
+		t.Fatalf("unmarshal regenerated digest: %v", err)
+	}
 	if ownerAfter.TotalItems != 2 {
 		t.Fatalf("owner after regenerate expected 2 items, got %d", ownerAfter.TotalItems)
 	}
-	guestAfter := waitForDigestDate(t, h, guest, "2026-12-03", time.Second)
-	if guestAfter.TotalItems != 1 || guestAfter.Columns[0].InterestSlug != "ai" {
-		t.Fatalf("guest after regenerate expected 1 AI item, got %+v", guestAfter)
+	guestAfterHTML := waitForDigestDateHTML(t, h, guest, "2026-12-03", time.Second)
+	guestAfterCols := extractDigestColumnSections(guestAfterHTML)
+	if len(guestAfterCols) != 1 || !strings.Contains(guestAfterCols["ai"], "Public Open Weights Benchmark Release") {
+		t.Fatalf("guest after regenerate expected 1 AI item, got cols=%d", len(guestAfterCols))
 	}
 }
+
+func TestDigest_GuestFallbackWhenWinningInterestFlipsPrivate(t *testing.T) {
+	h := testkit.NewHarness(t)
+	h.Clock.Set(time.Date(2026, 12, 2, 12, 0, 0, 0, clock.ShanghaiLocation))
+	owner := h.LoginAsOwner()
+	guest := h.NewClient()
+
+	pubAID := mustCreateInterest(t, h, owner, map[string]any{
+		"name": "公开领域A", "slug": "pub-a", "visibility": "public", "selection_mode": "per_item",
+		"threshold_tier1": 60, "threshold_tier2": 65, "threshold_tier3": 76,
+	})
+	pubBID := mustCreateInterest(t, h, owner, map[string]any{
+		"name": "公开领域B", "slug": "pub-b", "visibility": "public", "selection_mode": "per_item",
+		"threshold_tier1": 60, "threshold_tier2": 65, "threshold_tier3": 76,
+	})
+
+	feedURL := h.HandleExternalXML("/feeds/digest-fallback.xml", `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+  <item>
+    <title>Shared Breakthrough Event Report</title>
+    <link>https://example.com/shared-breakthrough</link>
+    <description>Major joint milestone relevant to both public domain A and public domain B.</description>
+  </item>
+</channel></rss>`)
+	srcID := mustCreateSource(t, h, owner, map[string]any{
+		"name": "Joint Source", "kind": "rss", "url": feedURL, "tier": 1,
+		"interest_ids": []int64{pubAID, pubBID},
+	})
+	if r, b := h.DoJSON(owner, http.MethodPost, fmt.Sprintf("/admin/api/sources/%d/collect", srcID), nil); r.StatusCode != http.StatusOK {
+		t.Fatalf("collect failed: %d %s", r.StatusCode, string(b))
+	}
+
+	matID := mustFindMaterialIDByTitle(t, h, owner, "Shared Breakthrough Event Report")
+	// Qualify in both public interest A (90) and public interest B (80).
+	mustForceSelect(t, h, owner, matID, pubAID, 90)
+	mustForceSelect(t, h, owner, matID, pubBID, 80)
+
+	// Generate 08:00 digest.
+	h.Clock.Set(time.Date(2026, 12, 3, 8, 0, 0, 0, clock.ShanghaiLocation))
+	if r, b := h.DoJSON(owner, http.MethodPost, "/admin/api/digests/generate", map[string]any{"date": "2026-12-03"}); r.StatusCode != http.StatusOK {
+		t.Fatalf("generate 2026-12-03 failed: %d %s", r.StatusCode, string(b))
+	}
+
+	// Before visibility flip: guest sees the item under 公开领域A (score 90), not 公开领域B.
+	respBefore, htmlBefore := h.GetHTML(guest, "/digest/2026-12-03")
+	if respBefore.StatusCode != http.StatusOK {
+		t.Fatalf("guest GET /digest/2026-12-03 before flip: %d", respBefore.StatusCode)
+	}
+	if !strings.Contains(htmlBefore, "公开领域A") || !strings.Contains(htmlBefore, "Shared Breakthrough Event Report") {
+		t.Fatalf("expected item under 公开领域A before flip, got:\n%s", htmlBefore)
+	}
+	if strings.Contains(htmlBefore, "公开领域B") {
+		t.Fatalf("did not expect 公开领域B column before flip")
+	}
+
+	// Flip interest A to private WITHOUT regenerating the digest.
+	h.Clock.Set(time.Date(2026, 12, 3, 9, 30, 0, 0, clock.ShanghaiLocation))
+	updResp, updBody := h.DoJSON(owner, http.MethodPut, fmt.Sprintf("/admin/api/interests/%d", pubAID), map[string]any{
+		"name":            "公开领域A",
+		"slug":            "pub-a",
+		"visibility":      "private",
+		"selection_mode":  "per_item",
+		"threshold_tier1": 60,
+		"threshold_tier2": 65,
+		"threshold_tier3": 76,
+		"enabled":         true,
+	})
+	if updResp.StatusCode != http.StatusOK {
+		t.Fatalf("flip interest A to private failed: %d %s", updResp.StatusCode, string(updBody))
+	}
+
+	// After flip: guest must fall back to 公开领域B (score 80), never leaking 公开领域A and never losing the item.
+	for _, path := range []string{"/digest", "/digest/2026-12-03"} {
+		respAfter, htmlAfter := h.GetHTML(guest, path)
+		if respAfter.StatusCode != http.StatusOK {
+			t.Fatalf("guest GET %s after flip: %d", path, respAfter.StatusCode)
+		}
+		if strings.Contains(htmlAfter, "公开领域A") {
+			t.Fatalf("guest GET %s leaked private interest 公开领域A", path)
+		}
+		if !strings.Contains(htmlAfter, "公开领域B") {
+			t.Fatalf("guest GET %s must fall back to 公开领域B, got:\n%s", path, htmlAfter)
+		}
+		if !strings.Contains(htmlAfter, "Shared Breakthrough Event Report") {
+			t.Fatalf("guest GET %s lost event after visibility flip", path)
+		}
+	}
+
+	// Guest digest archive must report 1 item (not 0).
+	archResp, archHTML := h.GetHTML(guest, "/digests")
+	if archResp.StatusCode != http.StatusOK {
+		t.Fatalf("guest GET /digests: %d", archResp.StatusCode)
+	}
+	if !strings.Contains(archHTML, "1 个关注领域 · 1 条要闻") {
+		t.Fatalf("guest /digests should report 1 column / 1 item after fallback, got:\n%s", archHTML)
+	}
+
+	// Public digest RSS must also reflect the fallback to 公开领域B without leaking 公开领域A.
+	rssResp, rssXML := h.GetHTML(guest, "/digest/rss.xml")
+	if rssResp.StatusCode != http.StatusOK {
+		t.Fatalf("guest GET /digest/rss.xml: %d", rssResp.StatusCode)
+	}
+	if strings.Contains(rssXML, "公开领域A") || !strings.Contains(rssXML, "公开领域B") || !strings.Contains(rssXML, "Shared Breakthrough Event Report") {
+		t.Fatalf("public digest RSS did not fall back cleanly to 公开领域B:\n%s", rssXML)
+	}
+
+	// Owner view still sees the item under 公开领域A (90).
+	ownerResp, ownerHTML := h.GetHTML(owner, "/digest/2026-12-03")
+	if ownerResp.StatusCode != http.StatusOK {
+		t.Fatalf("owner GET /digest/2026-12-03: %d", ownerResp.StatusCode)
+	}
+	if !strings.Contains(ownerHTML, "公开领域A") || !strings.Contains(ownerHTML, "Shared Breakthrough Event Report") {
+		t.Fatalf("owner should still see item under 公开领域A")
+	}
+}
+

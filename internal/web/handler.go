@@ -114,9 +114,6 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /digests", s.withRateLimit(rateTierPublic, s.withGuestCache(s.handleDigestArchivePage)))
 	s.mux.HandleFunc("GET /rss/private/interests/{slug}/{token}", s.handlePrivateInterestRSS)
 	s.mux.HandleFunc("GET /rss/private/digest/{token}", s.handlePrivateDigestRSS)
-	s.mux.HandleFunc("GET /api/digests", s.withRateLimit(rateTierPublic, s.handleListDigestsAPI))
-	s.mux.HandleFunc("GET /api/digests/latest", s.withRateLimit(rateTierPublic, s.handleLatestDigestAPI))
-	s.mux.HandleFunc("GET /api/digests/{date}", s.withRateLimit(rateTierPublic, s.handleDigestByDateAPI))
 	s.mux.HandleFunc("GET /api/events/hot", s.withRateLimit(rateTierPublic, s.handleHotEventsAPI))
 	s.mux.HandleFunc("GET /api/events/{id}", s.withRateLimit(rateTierPublic, s.handleEventDetailAPI))
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
@@ -125,10 +122,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /sitemap.xml", s.withRateLimit(rateTierPublic, s.withGuestCache(s.handleSitemapXML)))
 	s.mux.HandleFunc("GET /materials", s.withRateLimit(rateTierPublic, s.withGuestCache(s.handleMaterialsPage)))
 	s.mux.HandleFunc("GET /materials/{id}", s.withRateLimit(rateTierPublic, s.withGuestCache(s.handleMaterialDetailPage)))
-	s.mux.HandleFunc("GET /api/materials/{id}", s.withRateLimit(rateTierPublic, s.handleMaterialDetailAPI))
 	s.mux.HandleFunc("POST /api/materials/{id}/translate", s.withRateLimit(rateTierTranslate, s.handleTranslateMaterialAPI))
 	s.mux.HandleFunc("GET /search", s.withRateLimit(rateTierSearch, s.handleSearchPage))
-	s.mux.HandleFunc("GET /api/search", s.withRateLimit(rateTierSearch, s.handleSearchAPI))
 
 	s.mux.HandleFunc("GET /admin/login", s.handleLoginPage)
 	s.mux.HandleFunc("POST /admin/login", s.handleLoginSubmit)
@@ -319,23 +314,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	for _, it := range interests {
 		interestNames[it.ID] = it.Name
 	}
-	digestTok, _ := s.store.GetOwnerDigestRSSToken(r.Context())
-	interestTokens, _ := s.store.ListInterestsWithRSSTokens(r.Context())
-	rssViews := make([]interestRSSTokenView, 0, len(interestTokens))
-	for _, item := range interestTokens {
-		v := interestRSSTokenView{
-			InterestID: item.Interest.ID,
-			Name:       item.Interest.Name,
-			Slug:       item.Interest.Slug,
-			Visibility: item.Interest.Visibility,
-			RSSToken:   item.RSSToken,
-			PrivateURL: privateInterestRSSPath(item.Interest.Slug, item.RSSToken),
-		}
-		if item.Interest.Visibility == domain.VisibilityPublic {
-			v.PublicURL = "/interests/" + item.Interest.Slug + "/rss.xml"
-		}
-		rssViews = append(rssViews, v)
-	}
+	digestTok, rssViews, _ := s.buildRSSTokenViews(r.Context())
 	s.tmpl.render(w, http.StatusOK, "admin.html", map[string]any{
 		"PageTitle":      "站主后台",
 		"ActiveNav":      "admin",

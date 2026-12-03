@@ -126,6 +126,79 @@ ON CONFLICT(digest_date) DO UPDATE SET
 	return s.GetDailyDigest(ctx, digestDate, true)
 }
 
+// RefreshPublicDigests re-projects the scope='public' items for all existing daily_digests
+// in chronological order using each digest's original [period_start, period_end] window.
+// This ensures that when a winning public interest is switched to private or disabled after 08:00,
+// guest views immediately fall back to the next highest-scoring public interest without leaking
+// private interests or losing the event.
+func (s *Store) RefreshPublicDigests(ctx context.Context, now time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin refresh public digests tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	type digestMeta struct {
+		date        string
+		periodStart time.Time
+		periodEnd   time.Time
+	}
+	rows, err := tx.QueryContext(ctx, `
+SELECT digest_date, period_start, period_end
+FROM daily_digests
+ORDER BY digest_date ASC`)
+	if err != nil {
+		return fmt.Errorf("query daily_digests for public refresh: %w", err)
+	}
+	var digests []digestMeta
+	for rows.Next() {
+		var (
+			dateStr  string
+			startStr string
+			endStr   string
+		)
+		if err := rows.Scan(&dateStr, &startStr, &endStr); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		digests = append(digests, digestMeta{
+			date:        dateStr,
+			periodStart: parseTimestamp(startStr),
+			periodEnd:   parseTimestamp(endStr),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	if len(digests) == 0 {
+		return nil
+	}
+
+	nowTS := now.In(clock.ShanghaiLocation).Format(time.RFC3339Nano)
+	for _, dd := range digests {
+		if _, err := tx.ExecContext(ctx, `
+DELETE FROM daily_digest_items
+WHERE digest_date = ? AND scope = ?`, dd.date, string(domain.DigestScopePublic)); err != nil {
+			return fmt.Errorf("clear public digest items %s: %w", dd.date, err)
+		}
+		publicItems, err := resolveDigestScopeItems(ctx, tx, dd.date, domain.DigestScopePublic, dd.periodStart, dd.periodEnd)
+		if err != nil {
+			return err
+		}
+		if err := insertDigestScopeItems(ctx, tx, dd.date, domain.DigestScopePublic, publicItems, nowTS); err != nil {
+			return err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit refresh public digests: %w", err)
+	}
+	return nil
+}
+
 type digestCandidate struct {
 	selectionID     int64
 	materialID      int64

@@ -614,7 +614,7 @@ func TestTieredPerIPRateLimitingE2E(t *testing.T) {
 	// 1. Burst Search tier from IP A (default 20/min) -> 21st must return 429.
 	search429 := false
 	for i := 0; i < 25; i++ {
-		resp := doReqWithIP(http.MethodGet, "/api/search?q=Rate", "X-Forwarded-For", ipA)
+		resp := doReqWithIP(http.MethodGet, "/search?q=Rate", "X-Forwarded-For", ipA)
 		if resp.StatusCode == http.StatusTooManyRequests {
 			search429 = true
 			if resp.Header.Get("Retry-After") == "" {
@@ -640,7 +640,7 @@ func TestTieredPerIPRateLimitingE2E(t *testing.T) {
 	}
 
 	// 3. Per-IP isolation via X-Real-IP: IP B can still use search tier!
-	if resp := doReqWithIP(http.MethodGet, "/api/search?q=Rate", "X-Real-IP", ipB); resp.StatusCode != http.StatusOK {
+	if resp := doReqWithIP(http.MethodGet, "/search?q=Rate", "X-Real-IP", ipB); resp.StatusCode != http.StatusOK {
 		t.Fatalf("IP A 429 must not block IP B on search tier, got %d", resp.StatusCode)
 	}
 
@@ -681,7 +681,7 @@ func TestTieredPerIPRateLimitingE2E(t *testing.T) {
 	if resp := doReqWithIP(http.MethodGet, "/", "X-Forwarded-For", ipA); resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected public tier recovery after 61s, got %d", resp.StatusCode)
 	}
-	if resp := doReqWithIP(http.MethodGet, "/api/search?q=Rate", "X-Forwarded-For", ipA); resp.StatusCode != http.StatusOK {
+	if resp := doReqWithIP(http.MethodGet, "/search?q=Rate", "X-Forwarded-For", ipA); resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected search tier recovery after 61s, got %d", resp.StatusCode)
 	}
 	if resp := doReqWithIP(http.MethodPost, translatePath, "X-Forwarded-For", ipA); resp.StatusCode != http.StatusOK {

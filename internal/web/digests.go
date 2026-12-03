@@ -105,37 +105,6 @@ func (s *Server) handleDigestArchivePage(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-func (s *Server) handleListDigestsAPI(w http.ResponseWriter, r *http.Request) {
-	isOwner := s.auth.IsOwnerRequest(r)
-	archives, err := s.store.ListDailyDigestSummaries(r.Context(), isOwner, 180)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, archives)
-}
-
-func (s *Server) handleLatestDigestAPI(w http.ResponseWriter, r *http.Request) {
-	isOwner := s.auth.IsOwnerRequest(r)
-	digest, err := s.store.GetLatestDailyDigest(r.Context(), isOwner)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, digest)
-}
-
-func (s *Server) handleDigestByDateAPI(w http.ResponseWriter, r *http.Request) {
-	dateStr := strings.TrimSpace(r.PathValue("date"))
-	isOwner := s.auth.IsOwnerRequest(r)
-	digest, err := s.store.GetDailyDigest(r.Context(), dateStr, isOwner)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, digest)
-}
-
 func (s *Server) handleGenerateDigestAPI(w http.ResponseWriter, r *http.Request) {
 	var req generateDigestRequest
 	if r.Body != nil {

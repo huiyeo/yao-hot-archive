@@ -36,15 +36,3 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 		"Result":          result,
 	})
 }
-
-func (s *Server) handleSearchAPI(w http.ResponseWriter, r *http.Request) {
-	isOwner := s.auth.IsOwnerRequest(r)
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
-
-	result, err := s.store.SearchMaterials(r.Context(), q, isOwner, 50)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
-}

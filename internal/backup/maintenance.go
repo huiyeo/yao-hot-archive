@@ -38,136 +38,88 @@ func (m *MaintenanceService) R2Configured() bool {
 	return m != nil && m.backuper != nil && m.backuper.Configured()
 }
 
-// RunExpiry executes one 72-hour material expiration pass and persists a job_run_logs entry.
-func (m *MaintenanceService) RunExpiry(ctx context.Context, mode domain.JobTriggerMode) (domain.ExpiryRunResult, error) {
+func (m *MaintenanceService) runLoggedJob(
+	ctx context.Context,
+	jobType domain.JobType,
+	mode domain.JobTriggerMode,
+	fn func(startedAt time.Time) (processedCount int, detail string, err error),
+) (domain.JobRunLog, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	startedWall := time.Now()
 	startedAt := m.clk.Now()
-	count, err := m.store.MarkExpiredMaterials(ctx, startedAt)
+	count, detail, err := fn(startedAt)
 	finishedAt := m.clk.Now()
 	durMS := time.Since(startedWall).Milliseconds()
 
 	run := domain.JobRunLog{
-		JobType:        domain.JobTypeExpiry,
+		JobType:        jobType,
 		TriggerMode:    mode,
 		Status:         domain.JobRunStatusSuccess,
 		StartedAt:      startedAt,
 		FinishedAt:     finishedAt,
 		DurationMS:     durMS,
 		ProcessedCount: count,
-		Detail:         fmt.Sprintf("标记 %d 条超过 72 小时未处理的过期资料", count),
-	}
-	if err != nil {
-		run.Status = domain.JobRunStatusFailed
-		run.ErrorSummary = err.Error()
-		saved, recErr := m.store.RecordJobRun(ctx, run)
-		if recErr == nil {
-			run = saved
-		}
-		return domain.ExpiryRunResult{Run: run}, err
-	}
-	saved, recErr := m.store.RecordJobRun(ctx, run)
-	if recErr == nil {
-		run = saved
-	}
-	return domain.ExpiryRunResult{
-		ExpiredCount: count,
-		Run:          run,
-	}, nil
-}
-
-// RunBodyCleanup executes one 30-day unselected body cleanup pass and persists a job_run_logs entry.
-func (m *MaintenanceService) RunBodyCleanup(ctx context.Context, mode domain.JobTriggerMode) (domain.BodyCleanupRunResult, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	startedWall := time.Now()
-	startedAt := m.clk.Now()
-	count, err := m.store.CleanStaleUnselectedBodies(ctx, startedAt)
-	finishedAt := m.clk.Now()
-	durMS := time.Since(startedWall).Milliseconds()
-
-	run := domain.JobRunLog{
-		JobType:        domain.JobTypeBodyCleanup,
-		TriggerMode:    mode,
-		Status:         domain.JobRunStatusSuccess,
-		StartedAt:      startedAt,
-		FinishedAt:     finishedAt,
-		DurationMS:     durMS,
-		ProcessedCount: count,
-		Detail:         fmt.Sprintf("清理 %d 条满 30 天未入选资料的正文并同步移除 FTS5 正文索引", count),
-	}
-	if err != nil {
-		run.Status = domain.JobRunStatusFailed
-		run.ErrorSummary = err.Error()
-		saved, recErr := m.store.RecordJobRun(ctx, run)
-		if recErr == nil {
-			run = saved
-		}
-		return domain.BodyCleanupRunResult{Run: run}, err
-	}
-	saved, recErr := m.store.RecordJobRun(ctx, run)
-	if recErr == nil {
-		run = saved
-	}
-	return domain.BodyCleanupRunResult{
-		CleanedCount: count,
-		Run:          run,
-	}, nil
-}
-
-// RunR2Backup exports a consistent gzipped SQLite snapshot, verifies it, uploads to R2,
-// prunes >30d remote snapshots, and persists a job_run_logs entry.
-func (m *MaintenanceService) RunR2Backup(ctx context.Context, mode domain.JobTriggerMode) (domain.BackupRunResult, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	startedWall := time.Now()
-	startedAt := m.clk.Now()
-	snapRes, err := m.backuper.Run(ctx)
-	finishedAt := m.clk.Now()
-	durMS := time.Since(startedWall).Milliseconds()
-
-	run := domain.JobRunLog{
-		JobType:        domain.JobTypeR2Backup,
-		TriggerMode:    mode,
-		Status:         domain.JobRunStatusSuccess,
-		StartedAt:      startedAt,
-		FinishedAt:     finishedAt,
-		DurationMS:     durMS,
-		ProcessedCount: 1,
-		Detail:         fmt.Sprintf("上传 %s（%d 字节，校验通过，清理旧快照 %d 个）", snapRes.ObjectKey, snapRes.SizeBytes, len(snapRes.DeletedKeys)),
+		Detail:         detail,
 	}
 	if err != nil {
 		run.Status = domain.JobRunStatusFailed
 		run.ProcessedCount = 0
 		run.Detail = ""
 		run.ErrorSummary = err.Error()
-		saved, recErr := m.store.RecordJobRun(ctx, run)
-		if recErr == nil {
-			run = saved
-		}
-		return domain.BackupRunResult{
-			ObjectKey:   snapRes.ObjectKey,
-			SizeBytes:   snapRes.SizeBytes,
-			DeletedKeys: snapRes.DeletedKeys,
-			Verified:    snapRes.Verified,
-			Run:         run,
-		}, err
 	}
-	saved, recErr := m.store.RecordJobRun(ctx, run)
-	if recErr == nil {
+	if saved, recErr := m.store.RecordJobRun(ctx, run); recErr == nil {
 		run = saved
 	}
+	return run, err
+}
+
+// RunExpiry executes one 72-hour material expiration pass and persists a job_run_logs entry.
+func (m *MaintenanceService) RunExpiry(ctx context.Context, mode domain.JobTriggerMode) (domain.ExpiryRunResult, error) {
+	var count int
+	run, err := m.runLoggedJob(ctx, domain.JobTypeExpiry, mode, func(startedAt time.Time) (int, string, error) {
+		c, err := m.store.MarkExpiredMaterials(ctx, startedAt)
+		count = c
+		return c, fmt.Sprintf("标记 %d 条超过 72 小时未处理的过期资料", c), err
+	})
+	if err != nil {
+		return domain.ExpiryRunResult{Run: run}, err
+	}
+	return domain.ExpiryRunResult{ExpiredCount: count, Run: run}, nil
+}
+
+// RunBodyCleanup executes one 30-day unselected body cleanup pass and persists a job_run_logs entry.
+func (m *MaintenanceService) RunBodyCleanup(ctx context.Context, mode domain.JobTriggerMode) (domain.BodyCleanupRunResult, error) {
+	var count int
+	run, err := m.runLoggedJob(ctx, domain.JobTypeBodyCleanup, mode, func(startedAt time.Time) (int, string, error) {
+		c, err := m.store.CleanStaleUnselectedBodies(ctx, startedAt)
+		count = c
+		return c, fmt.Sprintf("清理 %d 条满 30 天未入选资料的正文并同步移除 FTS5 正文索引", c), err
+	})
+	if err != nil {
+		return domain.BodyCleanupRunResult{Run: run}, err
+	}
+	return domain.BodyCleanupRunResult{CleanedCount: count, Run: run}, nil
+}
+
+// RunR2Backup exports a consistent gzipped SQLite snapshot, verifies it, uploads to R2,
+// prunes >30d remote snapshots, and persists a job_run_logs entry.
+func (m *MaintenanceService) RunR2Backup(ctx context.Context, mode domain.JobTriggerMode) (domain.BackupRunResult, error) {
+	var snapRes SnapshotBackupResult
+	run, err := m.runLoggedJob(ctx, domain.JobTypeR2Backup, mode, func(_ time.Time) (int, string, error) {
+		res, err := m.backuper.Run(ctx)
+		snapRes = res
+		detail := fmt.Sprintf("上传 %s（%d 字节，校验通过，清理旧快照 %d 个）", res.ObjectKey, res.SizeBytes, len(res.DeletedKeys))
+		return 1, detail, err
+	})
 	return domain.BackupRunResult{
 		ObjectKey:   snapRes.ObjectKey,
 		SizeBytes:   snapRes.SizeBytes,
 		DeletedKeys: snapRes.DeletedKeys,
 		Verified:    snapRes.Verified,
 		Run:         run,
-	}, nil
+	}, err
 }
 
 // RunDue checks scheduled maintenance windows against clk.Now() (Asia/Shanghai) and runs any due jobs:

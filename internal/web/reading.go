@@ -45,18 +45,44 @@ func (s *Server) handleHomePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	latestDigest, err := s.store.GetLatestDailyDigest(r.Context(), isOwner)
+	hasLatestDigest := false
+	if err == nil {
+		hasLatestDigest = true
+	} else if !errors.Is(err, store.ErrNotFound) {
+		http.Error(w, "load latest digest failed", http.StatusInternalServerError)
+		return
+	}
+	var morningHighlights []domain.DailyDigestItem
+	if hasLatestDigest {
+		for _, col := range latestDigest.Columns {
+			for _, it := range col.Items {
+				morningHighlights = append(morningHighlights, it)
+				if len(morningHighlights) >= 5 {
+					break
+				}
+			}
+			if len(morningHighlights) >= 5 {
+				break
+			}
+		}
+	}
+
 	s.renderPage(w, r, http.StatusOK, "home.html", map[string]any{
-		"PageTitle":       "首页精选",
-		"MetaDescription": defaultSiteDescription,
-		"RSSFeedURL":      "/digest/rss.xml",
-		"RSSFeedTitle":    "每日日报 · yao-hot",
-		"ActiveNav":       "home",
-		"IsOwner":         isOwner,
-		"Interests":       interests,
-		"HotEvents":       hotEvents,
-		"Columns":         columns,
-		"TotalSelected":   totalSelected,
-		"NowLabel":        s.clk.Now().In(clock.ShanghaiLocation).Format("2006-01-02 15:04"),
+		"PageTitle":         "首页精选",
+		"MetaDescription":   defaultSiteDescription,
+		"RSSFeedURL":        "/digest/rss.xml",
+		"RSSFeedTitle":      "每日日报 · yao-hot",
+		"ActiveNav":         "home",
+		"IsOwner":           isOwner,
+		"Interests":         interests,
+		"HotEvents":         hotEvents,
+		"HasLatestDigest":   hasLatestDigest,
+		"LatestDigest":      latestDigest,
+		"MorningHighlights": morningHighlights,
+		"Columns":           columns,
+		"TotalSelected":     totalSelected,
+		"NowLabel":          s.clk.Now().In(clock.ShanghaiLocation).Format("2006-01-02 15:04"),
 	})
 }
 

@@ -191,6 +191,7 @@ FROM event_materials em
 JOIN materials m ON m.id = em.material_id
 JOIN source_interests si ON si.source_id = m.source_id AND si.interest_id = ?
 WHERE em.event_id IS NOT NULL
+  AND m.expired_at = ''
   AND em.occurred_at >= ?
   AND NOT EXISTS (
     SELECT 1 FROM event_heat_qualifications q

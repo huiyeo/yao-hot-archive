@@ -87,6 +87,10 @@ FROM interests i`
 
 // UpdateInterest updates all mutable fields of a 关注领域.
 func (s *Store) UpdateInterest(ctx context.Context, in domain.Interest, now time.Time) (domain.Interest, error) {
+	prev, err := s.GetInterest(ctx, in.ID)
+	if err != nil {
+		return domain.Interest{}, err
+	}
 	if in.HeatMinSources <= 0 {
 		in.HeatMinSources = domain.DefaultHeatMinSources
 	}
@@ -114,6 +118,11 @@ WHERE id = ?`,
 	}
 	if err := s.RebuildMaterialsFTS(ctx); err != nil {
 		return domain.Interest{}, fmt.Errorf("rebuild fts after interest update: %w", err)
+	}
+	if prev.Visibility != in.Visibility || prev.Enabled != in.Enabled {
+		if err := s.RefreshPublicDigests(ctx, now); err != nil {
+			return domain.Interest{}, fmt.Errorf("refresh public digests after interest update: %w", err)
+		}
 	}
 	return s.GetInterest(ctx, in.ID)
 }
@@ -188,6 +197,9 @@ func (s *Store) DeleteInterest(ctx context.Context, id int64) error {
 	}
 	if affected == 0 {
 		return ErrNotFound
+	}
+	if err := s.RefreshPublicDigests(ctx, time.Now()); err != nil {
+		return fmt.Errorf("refresh public digests after interest delete: %w", err)
 	}
 	return nil
 }

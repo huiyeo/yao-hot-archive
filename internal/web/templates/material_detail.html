@@ -134,14 +134,26 @@
         }
         return;
       }
+      var text = data.translated_body || '';
+      var paras = String(text).split(/\n{2,}|\r?\n/).map(function(s) { return s.trim(); }).filter(Boolean);
+      if (paras.length === 0) {
+        paras = [String(text)];
+      }
+      boxEl.classList.add('translation-box-expanding');
+      boxEl.style.maxHeight = '0px';
+      boxEl.style.opacity = '0';
       boxEl.innerHTML = '';
-      var bodyDiv = document.createElement('div');
-      bodyDiv.style.whiteSpace = 'pre-wrap';
-      bodyDiv.style.fontSize = '14px';
-      bodyDiv.style.lineHeight = '1.75';
-      bodyDiv.style.color = 'var(--ink)';
-      bodyDiv.textContent = data.translated_body || '';
-      boxEl.appendChild(bodyDiv);
+      paras.forEach(function(p, idx) {
+        var pEl = document.createElement('p');
+        pEl.className = 'translation-para';
+        pEl.style.animationDelay = (idx * 45) + 'ms';
+        pEl.textContent = p;
+        boxEl.appendChild(pEl);
+      });
+      requestAnimationFrame(function() {
+        boxEl.style.maxHeight = (boxEl.scrollHeight + 48) + 'px';
+        boxEl.style.opacity = '1';
+      });
       if (btn) { btn.style.display = 'none'; }
     } catch (e) {
       errEl.textContent = '请求失败，请稍后重试';

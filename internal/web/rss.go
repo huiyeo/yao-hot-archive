@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -285,16 +286,14 @@ func privateDigestRSSPath(token string) string {
 	return fmt.Sprintf("/rss/private/digest/%s.xml", token)
 }
 
-func (s *Server) handleListRSSTokensAPI(w http.ResponseWriter, r *http.Request) {
-	digestTok, err := s.store.GetOwnerDigestRSSToken(r.Context())
+func (s *Server) buildRSSTokenViews(ctx context.Context) (string, []interestRSSTokenView, error) {
+	digestTok, err := s.store.GetOwnerDigestRSSToken(ctx)
 	if err != nil {
-		writeStoreError(w, err)
-		return
+		return "", nil, err
 	}
-	items, err := s.store.ListInterestsWithRSSTokens(r.Context())
+	items, err := s.store.ListInterestsWithRSSTokens(ctx)
 	if err != nil {
-		writeStoreError(w, err)
-		return
+		return "", nil, err
 	}
 	views := make([]interestRSSTokenView, 0, len(items))
 	for _, item := range items {
@@ -310,6 +309,15 @@ func (s *Server) handleListRSSTokensAPI(w http.ResponseWriter, r *http.Request) 
 			v.PublicURL = fmt.Sprintf("/interests/%s/rss.xml", item.Interest.Slug)
 		}
 		views = append(views, v)
+	}
+	return digestTok, views, nil
+}
+
+func (s *Server) handleListRSSTokensAPI(w http.ResponseWriter, r *http.Request) {
+	digestTok, views, err := s.buildRSSTokenViews(r.Context())
+	if err != nil {
+		writeStoreError(w, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, rssTokensResponse{
 		PublicDigestURL:  "/digest/rss.xml",

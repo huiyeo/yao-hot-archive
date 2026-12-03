@@ -82,44 +82,12 @@ func (s *Server) handleListJobRunsAPI(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleRunExpiryJobAPI(w http.ResponseWriter, r *http.Request) {
+func (s *Server) runMaintenanceJobAPI(w http.ResponseWriter, runFn func() (any, domain.JobRunLog, error)) {
 	if s.maintenance == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "maintenance service unavailable"})
 		return
 	}
-	res, err := s.maintenance.RunExpiry(r.Context(), domain.JobTriggerManual)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{
-			"error": err.Error(),
-			"run":   res.Run,
-		})
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Server) handleRunBodyCleanupJobAPI(w http.ResponseWriter, r *http.Request) {
-	if s.maintenance == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "maintenance service unavailable"})
-		return
-	}
-	res, err := s.maintenance.RunBodyCleanup(r.Context(), domain.JobTriggerManual)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{
-			"error": err.Error(),
-			"run":   res.Run,
-		})
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Server) handleRunR2BackupJobAPI(w http.ResponseWriter, r *http.Request) {
-	if s.maintenance == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "maintenance service unavailable"})
-		return
-	}
-	res, err := s.maintenance.RunR2Backup(r.Context(), domain.JobTriggerManual)
+	res, run, err := runFn()
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, backup.ErrR2NotConfigured) {
@@ -127,9 +95,30 @@ func (s *Server) handleRunR2BackupJobAPI(w http.ResponseWriter, r *http.Request)
 		}
 		writeJSON(w, status, map[string]any{
 			"error": err.Error(),
-			"run":   res.Run,
+			"run":   run,
 		})
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleRunExpiryJobAPI(w http.ResponseWriter, r *http.Request) {
+	s.runMaintenanceJobAPI(w, func() (any, domain.JobRunLog, error) {
+		res, err := s.maintenance.RunExpiry(r.Context(), domain.JobTriggerManual)
+		return res, res.Run, err
+	})
+}
+
+func (s *Server) handleRunBodyCleanupJobAPI(w http.ResponseWriter, r *http.Request) {
+	s.runMaintenanceJobAPI(w, func() (any, domain.JobRunLog, error) {
+		res, err := s.maintenance.RunBodyCleanup(r.Context(), domain.JobTriggerManual)
+		return res, res.Run, err
+	})
+}
+
+func (s *Server) handleRunR2BackupJobAPI(w http.ResponseWriter, r *http.Request) {
+	s.runMaintenanceJobAPI(w, func() (any, domain.JobRunLog, error) {
+		res, err := s.maintenance.RunR2Backup(r.Context(), domain.JobTriggerManual)
+		return res, res.Run, err
+	})
 }

@@ -18,8 +18,11 @@ const (
 	MaterialBodyRetentionAge = 30 * 24 * time.Hour
 )
 
-// MarkExpiredMaterials scans unprocessed 资料 collected more than 72 hours before now
-// (no prescreens, no selections, no event attachments) and marks them as 过期资料.
+// MarkExpiredMaterials scans 资料 collected more than 72 hours before now that have not
+// completed selection/writing (unprocessed, only prescreened, or holding pending/scored
+// selections) and marks them as 过期资料.
+// Materials that are already selected, rejected, deduped, manual-locked, or belonging to a
+// qualified-hot 事件 are never expired.
 // Expired materials retain their original title and metadata for browsing on /materials,
 // but never enter paid model processing, selection, or daily digests.
 func (s *Store) MarkExpiredMaterials(ctx context.Context, now time.Time) (int, error) {
@@ -27,9 +30,46 @@ func (s *Store) MarkExpiredMaterials(ctx context.Context, now time.Time) (int, e
 SELECT m.id, m.collected_at
 FROM materials m
 WHERE m.expired_at = ''
-  AND NOT EXISTS (SELECT 1 FROM material_prescreens p WHERE p.material_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM material_selections ms WHERE ms.material_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM event_materials em WHERE em.material_id = m.id)
+  AND NOT EXISTS (
+    SELECT 1 FROM material_selections ms
+    WHERE ms.material_id = m.id
+      AND (ms.selected = 1 OR ms.status IN ('selected', 'rejected', 'deduped', 'failed') OR ms.manual_locked = 1)
+  )
+  AND NOT EXISTS (
+    SELECT 1
+    FROM event_materials em
+    JOIN events e ON e.id = em.event_id
+    WHERE em.material_id = m.id
+      AND (
+        e.qualified_hot = 1
+        OR EXISTS (SELECT 1 FROM event_heat_qualifications q WHERE q.event_id = e.id)
+      )
+  )
+  AND (
+    NOT EXISTS (SELECT 1 FROM material_prescreens p WHERE p.material_id = m.id)
+    OR EXISTS (
+      SELECT 1 FROM material_selections ms
+      WHERE ms.material_id = m.id
+        AND ms.manual_locked = 0
+        AND ms.status IN ('pending', 'scored')
+    )
+    OR EXISTS (
+      SELECT 1 FROM material_prescreens p
+      WHERE p.material_id = m.id AND p.verdict = 'PASS'
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM source_interests si
+      JOIN interests i ON i.id = si.interest_id
+      WHERE si.source_id = m.source_id
+        AND i.enabled = 1
+        AND i.selection_mode = 'per_item'
+        AND NOT EXISTS (
+          SELECT 1 FROM material_prescreens p
+          WHERE p.material_id = m.id AND p.interest_id = i.id
+        )
+    )
+  )
 ORDER BY m.id ASC`)
 	if err != nil {
 		return 0, fmt.Errorf("query candidate expired materials: %w", err)

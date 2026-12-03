@@ -28,41 +28,70 @@
       </div>
     </div>
 
-    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <strong style="font-size:14px;">全站热点事件榜</strong>
-          <span class="muted">按最近 48 小时独立信源与 24 小时半衰期计算热度</span>
+    <div class="focus-top-grid">
+      <div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong style="font-size:14px;">当日 08:00 晨间焦点</strong>
+            {{if .HasLatestDigest}}
+              <span class="badge mono">{{.LatestDigest.DigestDate}}</span>
+            {{end}}
+          </div>
+          <a class="muted" href="{{if .HasLatestDigest}}/digest/{{.LatestDigest.DigestDate}}{{else}}/digest{{end}}" style="font-weight:500;">完整日报 →</a>
         </div>
-        <span class="badge mono">活跃事件 {{len .HotEvents}}</span>
-      </div>
-      {{if .HotEvents}}
-        <div class="hot-events-list">
-          {{range $idx, $ev := .HotEvents}}
-            <div class="hot-event-row">
-              <span class="hot-rank mono">{{add1 $idx}}</span>
-              <div style="min-width:0;flex:1;">
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                  <a href="/events/{{$ev.ID}}" style="font-weight:600;font-size:13px;color:var(--ink);">{{$ev.Title}}</a>
-                  {{if $ev.QualifiedHot}}
-                    <span class="badge badge-accent">达标热门事件</span>
-                  {{end}}
-                  {{if eq $ev.Trend "new"}}
-                    <span class="badge badge-new">新</span>
-                  {{else if eq $ev.Trend "rising"}}
-                    <span class="badge badge-rising">上升</span>
-                  {{end}}
+        {{if and .HasLatestDigest .MorningHighlights}}
+          <div class="morning-focus-list">
+            {{range .MorningHighlights}}
+              <div class="morning-focus-item">
+                <div style="min-width:0;flex:1;">
+                  <span class="badge badge-accent" style="margin-right:6px;">{{.InterestName}}</span>
+                  <a href="/materials/{{.MaterialID}}" data-focus-material="{{.MaterialID}}" data-focus-event="{{.EventID}}" data-focus-title="{{.DisplayTitle}}" style="font-weight:600;font-size:13px;color:var(--ink);">{{.DisplayTitle}}</a>
                 </div>
-                <div class="muted mono" style="margin-top:4px;">
-                  热度 {{printf "%.2f" $ev.Heat}} · {{$ev.UniqueSourceCount}} 家信源 · {{$ev.VisibleReportCount}} 篇报道
+                <span class="muted mono">{{printf "%.1f" .Score}} 分</span>
+              </div>
+            {{end}}
+          </div>
+        {{else}}
+          <p class="muted" style="margin:8px 0 0;">每日北京时间 08:00 自动出刊，当前暂无最新可见晨间焦点。</p>
+        {{end}}
+      </div>
+
+      <div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong style="font-size:14px;">全站热点事件榜</strong>
+            <span class="muted">按最近 48 小时独立信源与 24 小时半衰期计算热度</span>
+          </div>
+          <span class="badge mono">活跃事件 {{len .HotEvents}}</span>
+        </div>
+        {{if .HotEvents}}
+          <div class="hot-events-list">
+            {{range $idx, $ev := .HotEvents}}
+              <div class="hot-event-row">
+                <span class="hot-rank mono">{{add1 $idx}}</span>
+                <div style="min-width:0;flex:1;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <a href="/events/{{$ev.ID}}" style="font-weight:600;font-size:13px;color:var(--ink);">{{$ev.Title}}</a>
+                    {{if $ev.QualifiedHot}}
+                      <span class="badge badge-accent">达标热门事件</span>
+                    {{end}}
+                    {{if eq $ev.Trend "new"}}
+                      <span class="badge badge-new">新</span>
+                    {{else if eq $ev.Trend "rising"}}
+                      <span class="badge badge-rising">上升</span>
+                    {{end}}
+                  </div>
+                  <div class="muted mono" style="margin-top:4px;">
+                    热度 {{printf "%.2f" $ev.Heat}} · {{$ev.UniqueSourceCount}} 家信源 · {{$ev.VisibleReportCount}} 篇报道
+                  </div>
                 </div>
               </div>
-            </div>
-          {{end}}
-        </div>
-      {{else}}
-        <p class="muted" style="margin:8px 0 0;">最近 48 小时暂无活跃热点事件。</p>
-      {{end}}
+            {{end}}
+          </div>
+        {{else}}
+          <p class="muted" style="margin:8px 0 0;">最近 48 小时暂无活跃热点事件。</p>
+        {{end}}
+      </div>
     </div>
   </section>
 
@@ -100,7 +129,7 @@
                     <span class="muted mono">{{.SourceName}} · {{.PublishedAt.Format "01-02 15:04"}}</span>
                   </div>
                   <h3 class="selection-title">
-                    <a href="/materials/{{.MaterialID}}" style="color:var(--ink);">{{.ZhTitle}}</a>
+                    <a href="/materials/{{.MaterialID}}" data-focus-material="{{.MaterialID}}" data-focus-event="{{.EventID}}" data-focus-title="{{.ZhTitle}}" style="color:var(--ink);">{{.ZhTitle}}</a>
                   </h3>
                   <p class="selection-summary">{{.ZhSummary}}</p>
                   <details class="reason-accordion">
@@ -129,4 +158,148 @@
     </div>
   {{end}}
 </div>
+
+<div id="focus-modal-backdrop" class="focus-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="focus-modal-title">
+  <div id="focus-modal" class="focus-modal">
+    <div class="focus-modal-head">
+      <strong id="focus-modal-title" style="font-size:15px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">资料精读</strong>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <a id="focus-modal-open-page" class="btn btn-sm" href="#">独立页打开 ↗</a>
+        <button type="button" id="focus-modal-close" class="btn btn-sm" aria-label="关闭聚焦浮层">关闭</button>
+      </div>
+    </div>
+    <div class="focus-tabs" role="tablist">
+      <button type="button" class="focus-tab active" data-focus-tab="material" role="tab" aria-selected="true">资料精读与按需全文翻译</button>
+      <button type="button" class="focus-tab" data-focus-tab="event" role="tab" aria-selected="false">事件时间线</button>
+    </div>
+    <div id="focus-modal-body" class="focus-modal-body">
+      <p class="muted">加载中…</p>
+    </div>
+  </div>
+</div>
+
+<script>
+  (function() {
+    var stage = document.querySelector('.board-stage');
+    var backdrop = document.getElementById('focus-modal-backdrop');
+    var titleEl = document.getElementById('focus-modal-title');
+    var openPageEl = document.getElementById('focus-modal-open-page');
+    var closeBtn = document.getElementById('focus-modal-close');
+    var bodyEl = document.getElementById('focus-modal-body');
+    var tabs = document.querySelectorAll('[data-focus-tab]');
+    if (!stage || !backdrop || !bodyEl) return;
+
+    var state = { materialId: '', eventId: '', tab: 'material' };
+
+    function renderTranslatedParagraphs(boxEl, text) {
+      var paras = String(text || '').split(/\n{2,}|\r?\n/).map(function(s) { return s.trim(); }).filter(Boolean);
+      if (paras.length === 0) paras = [String(text || '')];
+      boxEl.classList.add('translation-box-expanding');
+      boxEl.style.maxHeight = '0px';
+      boxEl.style.opacity = '0';
+      boxEl.innerHTML = '';
+      paras.forEach(function(p, idx) {
+        var el = document.createElement('p');
+        el.className = 'translation-para';
+        el.style.animationDelay = (idx * 45) + 'ms';
+        el.textContent = p;
+        boxEl.appendChild(el);
+      });
+      requestAnimationFrame(function() {
+        boxEl.style.maxHeight = (boxEl.scrollHeight + 48) + 'px';
+        boxEl.style.opacity = '1';
+      });
+    }
+
+    if (typeof window.requestMaterialTranslation !== 'function') {
+      window.requestMaterialTranslation = async function(materialId, btn) {
+        var card = btn ? btn.closest('.card') : document;
+        var errEl = card.querySelector('#translation-error');
+        var boxEl = card.querySelector('#translation-box');
+        if (!boxEl) return;
+        if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+        if (btn) { btn.disabled = true; btn.textContent = '翻译中…'; }
+        try {
+          var res = await fetch('/api/materials/' + materialId + '/translate', { method: 'POST' });
+          var data = await res.json();
+          if (!res.ok) {
+            if (errEl) { errEl.textContent = data.error || ('翻译失败（HTTP ' + res.status + '）'); errEl.style.display = 'block'; }
+            if (btn) { btn.disabled = false; btn.textContent = '查看全文翻译'; }
+            return;
+          }
+          renderTranslatedParagraphs(boxEl, data.translated_body || '');
+          if (btn) { btn.style.display = 'none'; }
+        } catch (e) {
+          if (errEl) { errEl.textContent = '请求失败，请稍后重试'; errEl.style.display = 'block'; }
+          if (btn) { btn.disabled = false; btn.textContent = '查看全文翻译'; }
+        }
+      };
+    }
+
+    async function loadTab(tab) {
+      state.tab = tab;
+      tabs.forEach(function(btn) {
+        var active = btn.getAttribute('data-focus-tab') === tab;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      if (tab === 'event' && (!state.eventId || state.eventId === '0')) {
+        bodyEl.innerHTML = '<div class="empty-col muted">该资料为单篇精选，暂未归入多篇事件时间线。</div>';
+        return;
+      }
+      var targetUrl = tab === 'event' ? ('/events/' + encodeURIComponent(state.eventId)) : ('/materials/' + encodeURIComponent(state.materialId));
+      bodyEl.innerHTML = '<p class="muted">加载中…</p>';
+      try {
+        var res = await fetch(targetUrl, { headers: { 'X-Requested-With': 'focus-modal' } });
+        if (!res.ok) {
+          bodyEl.innerHTML = '<div class="alert-err">加载失败（HTTP ' + res.status + '）</div>';
+          return;
+        }
+        var html = await res.text();
+        var doc = new DOMParser().parseFromString(html, 'text/html');
+        var inner = doc.querySelector('.board-stage');
+        if (!inner) {
+          bodyEl.innerHTML = '<div class="alert-err">未能解析页面内容</div>';
+          return;
+        }
+        bodyEl.innerHTML = '';
+        bodyEl.appendChild(document.importNode(inner, true));
+      } catch (e) {
+        bodyEl.innerHTML = '<div class="alert-err">网络请求失败，请点击右上角独立页打开</div>';
+      }
+    }
+
+    function closeModal() {
+      backdrop.classList.remove('open');
+      stage.classList.remove('stage-focused');
+    }
+
+    document.addEventListener('click', function(e) {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      var link = e.target.closest('a[data-focus-material]');
+      if (!link) return;
+      e.preventDefault();
+      state.materialId = link.getAttribute('data-focus-material') || '';
+      state.eventId = link.getAttribute('data-focus-event') || '0';
+      titleEl.textContent = link.getAttribute('data-focus-title') || link.textContent || '资料精读';
+      openPageEl.href = link.getAttribute('href') || ('/materials/' + state.materialId);
+      stage.classList.add('stage-focused');
+      backdrop.classList.add('open');
+      loadTab('material');
+    });
+
+    tabs.forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        loadTab(btn.getAttribute('data-focus-tab') || 'material');
+      });
+    });
+    closeBtn.addEventListener('click', closeModal);
+    backdrop.addEventListener('click', function(e) {
+      if (e.target === backdrop) closeModal();
+    });
+    document.addEventListener('keydown', function(e) {
+      if (e.key === 'Escape' && backdrop.classList.contains('open')) closeModal();
+    });
+  })();
+</script>
 {{end}}

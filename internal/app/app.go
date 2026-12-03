@@ -105,29 +105,7 @@ func New(cfg Config) (*App, error) {
 		tickCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		maint.RunDue(tickCtx)
-		if generated, err := st.EnsureDueDailyDigest(tickCtx, cfg.Clock.Now()); err != nil {
-			now := cfg.Clock.Now()
-			_, _ = st.RecordJobRun(tickCtx, domain.JobRunLog{
-				JobType:      domain.JobTypeDigest,
-				TriggerMode:  domain.JobTriggerScheduled,
-				Status:       domain.JobRunStatusFailed,
-				StartedAt:    now,
-				FinishedAt:   now,
-				ErrorSummary: err.Error(),
-			})
-		} else if generated {
-			now := cfg.Clock.Now()
-			_, _ = st.RecordJobRun(tickCtx, domain.JobRunLog{
-				JobType:        domain.JobTypeDigest,
-				TriggerMode:    domain.JobTriggerScheduled,
-				Status:         domain.JobRunStatusSuccess,
-				StartedAt:      now,
-				FinishedAt:     now,
-				ProcessedCount: 1,
-				Detail:         "定时生成今日日报：" + now.In(clock.ShanghaiLocation).Format("2006-01-02"),
-			})
-			webServer.InvalidatePublicCache()
-		}
+		runScheduledDailyDigest(tickCtx, st, cfg.Clock, webServer.InvalidatePublicCache)
 	})
 
 	return &App{
@@ -168,4 +146,40 @@ func (a *App) Close() error {
 		return nil
 	}
 	return a.store.Close()
+}
+
+func runScheduledDailyDigest(ctx context.Context, st *store.Store, clk clock.Clock, invalidateCache func()) {
+	startedWall := time.Now()
+	startedAt := clk.Now()
+	generated, err := st.EnsureDueDailyDigest(ctx, startedAt)
+	durMS := time.Since(startedWall).Milliseconds()
+	if err != nil {
+		_, _ = st.RecordJobRun(ctx, domain.JobRunLog{
+			JobType:      domain.JobTypeDigest,
+			TriggerMode:  domain.JobTriggerScheduled,
+			Status:       domain.JobRunStatusFailed,
+			StartedAt:    startedAt,
+			FinishedAt:   clk.Now(),
+			DurationMS:   durMS,
+			ErrorSummary: err.Error(),
+		})
+		return
+	}
+	if !generated {
+		return
+	}
+	finishedAt := clk.Now()
+	_, _ = st.RecordJobRun(ctx, domain.JobRunLog{
+		JobType:        domain.JobTypeDigest,
+		TriggerMode:    domain.JobTriggerScheduled,
+		Status:         domain.JobRunStatusSuccess,
+		StartedAt:      startedAt,
+		FinishedAt:     finishedAt,
+		DurationMS:     durMS,
+		ProcessedCount: 1,
+		Detail:         "定时生成今日日报：" + startedAt.In(clock.ShanghaiLocation).Format("2006-01-02"),
+	})
+	if invalidateCache != nil {
+		invalidateCache()
+	}
 }
